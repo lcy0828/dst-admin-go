@@ -13,6 +13,7 @@ import (
 	"dont/internal/agents"
 	"dont/internal/configpublication"
 	"dont/internal/modmetadata"
+	"dont/internal/mods"
 	"dont/internal/runtimefiles"
 	"dont/shared"
 )
@@ -581,6 +582,9 @@ func (d *Agent) DownloadMods(ctx context.Context, target Target, operation Opera
 		result.Action == request.Action && result.ProtocolVersion == request.ProtocolVersion
 	if !matched {
 		return errors.Join(ErrModDownloadUncertain, err)
+	}
+	if result.Mod != nil && result.Mod.DownloadTimedOut {
+		return errors.Join(ErrModDownloadUncertain, mods.ErrSteamCMDTimeout, err)
 	}
 	if result.Outcome == shared.RuntimeOutcomeFailed {
 		return errors.Join(errors.New("Agent 已确认模组下载失败"), err)

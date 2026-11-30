@@ -82,7 +82,7 @@ func startSession(ctx context.Context, executable string, value credentials, one
 	}
 	s := &loginSession{id: uuid.NewString(), done: make(chan struct{}), wake: make(chan struct{}, 1), output: output, secrets: secrets, state: "connecting"}
 	s.command = exec.CommandContext(ctx, executable)
-	configureProcess(s.command)
+	ConfigureProcess(s.command)
 	s.command.Stdout, s.command.Stderr = s, s
 	stdin, err := s.command.StdinPipe()
 	if err != nil {

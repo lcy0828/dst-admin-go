@@ -27,6 +27,9 @@ func (e *downloadReceiptExecutor) ExecuteRuntime(_ context.Context, _ string, re
 		result.Mod = nil
 	case "incomplete":
 		result.Mod.Complete = false
+	case "download-timed-out":
+		result.Outcome = shared.RuntimeOutcomeFailed
+		result.Mod.Complete, result.Mod.DownloadTimedOut = false, true
 	case "failed", "wrong-operation":
 		result.Outcome = shared.RuntimeOutcomeFailed
 		err = errors.New("SteamCMD failed")
@@ -37,7 +40,7 @@ func (e *downloadReceiptExecutor) ExecuteRuntime(_ context.Context, _ string, re
 	return agents.RuntimeExecutionResult{Result: result}, err
 }
 func TestDownloadDistinguishesFailureFromMissingOrUnrelatedReceipts(t *testing.T) {
-	for _, scenario := range []string{"complete", "sent", "failed", "wrong-operation", "timeout", "missing", "incomplete"} {
+	for _, scenario := range []string{"complete", "sent", "failed", "wrong-operation", "timeout", "missing", "incomplete", "download-timed-out"} {
 		t.Run(scenario, func(t *testing.T) {
 			driver, err := NewAgent(&downloadReceiptExecutor{scenario: scenario})
 			if err != nil {

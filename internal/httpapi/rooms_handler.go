@@ -10,6 +10,7 @@ import (
 	"dont/internal/aicontrol"
 	"dont/internal/jobs"
 	"dont/internal/operationprogress"
+	"dont/internal/roomops"
 	"dont/internal/rooms"
 	"dont/internal/runtimeaudit"
 	"dont/internal/runtimedriver"
@@ -466,12 +467,9 @@ func (h *RoomHandler) action(c *gin.Context) {
 }
 
 func (h *RoomHandler) runActionJob(ctx context.Context, jobID string, action shards.Action, targets []jobs.TargetSpec, runner jobs.Runner, report func(jobs.TargetResult)) error {
-	if action != shards.ActionStart && action != shards.ActionRestart {
-		return runner(ctx, report)
-	}
 	ctx = operationprogress.WithReporter(ctx, func(update operationprogress.Update) {
 		progress := roomActionJobProgress(update)
-		if (progress > 0 || len(update.Worlds) > 0) && strings.TrimSpace(update.Message) != "" {
+		if (progress > 0 || len(update.Worlds) > 0 || update.Stage == operationprogress.StageRoomWaiting || update.Stage == operationprogress.StageRoomExecuting) && strings.TrimSpace(update.Message) != "" {
 			_, _ = h.jobs.UpdateProgressDetail(jobID, jobs.ProgressUpdate{
 				Progress: progress, Message: update.Message,
 				Detail:       &jobs.ProgressDetail{Stage: update.Stage, Worlds: update.Worlds},
@@ -479,6 +477,9 @@ func (h *RoomHandler) runActionJob(ctx context.Context, jobID string, action sha
 			})
 		}
 	})
+	if action != shards.ActionStart && action != shards.ActionRestart {
+		return runner(ctx, report)
+	}
 	return shards.RunWithWorldProgress(ctx, action, targets, runner, report)
 }
 
@@ -587,6 +588,8 @@ func roomFailure(c *gin.Context, err error) {
 	var runtimeMode *shards.RuntimeModeError
 	var runtimeVersion *shards.RuntimeVersionError
 	switch {
+	case errors.Is(err, roomops.ErrBusy):
+		Failure(c, http.StatusConflict, "ROOM_BUSY", err.Error(), nil)
 	case errors.As(err, &validation):
 		Failure(c, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "房间配置校验失败", validation.Fields)
 	case errors.As(err, &capacityRisk):

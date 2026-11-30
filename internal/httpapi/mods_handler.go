@@ -861,6 +861,8 @@ func modJobError(err error) *jobs.Error {
 	case errors.Is(err, mods.ErrSteamCMDUnavailable):
 		code = "STEAMCMD_UNAVAILABLE"
 		message = "SteamCMD 不可用，请在系统设置中检查可执行文件路径"
+	case errors.Is(err, mods.ErrSteamCMDStalled), errors.Is(err, mods.ErrSteamCMDTimeout):
+		code = "STEAMCMD_DOWNLOAD_TIMEOUT"
 	case errors.Is(err, mods.ErrSteamCMDDownload):
 		code = "STEAMCMD_DOWNLOAD_FAILED"
 		message = err.Error()

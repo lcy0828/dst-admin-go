@@ -5,4 +5,5 @@ import (
 	"time"
 )
 
-func configureProcess(command *exec.Cmd) { command.WaitDelay = time.Second }
+// ConfigureProcess bounds how long SteamCMD can leave its output pipes open.
+func ConfigureProcess(command *exec.Cmd) { command.WaitDelay = time.Second }

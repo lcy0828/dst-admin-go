@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"dont/internal/jobs"
+	"dont/internal/operationprogress"
+	"dont/internal/roomops"
 	"dont/internal/rooms"
 	"dont/internal/runtimedriver"
 	"dont/internal/shards"
@@ -127,6 +130,59 @@ func newRoomHandlerApp(t *testing.T) (*gin.Engine, *jobs.Service, *roomHandlerCo
 	NewRoomHandler(roomService, operations, jobService).Register(v2)
 	NewJobHandler(jobService).Register(v2)
 	return router, jobService, control, roomService
+}
+
+func TestRoomAPIStopWaitsForModUpdateAndCanBeCanceled(t *testing.T) {
+	router, service, control, roomService := newRoomHandlerApp(t)
+	room, err := roomService.Create(rooms.CreateRequest{DirectoryName: "wait_stop", Name: "Wait for stop", GameMode: "survival", MaxPlayers: 6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	control.running["wait_stop/Master"] = true
+	_, release, err := roomops.Acquire(roomops.WithJob(context.Background(), "mod-task", "mod.update.check"), room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	path := "/api/v2/rooms/" + room.ID + "/actions/stop"
+	response := performJSON(router, http.MethodPost, path, map[string]interface{}{}, nil, "")
+	assertStatus(t, response, http.StatusAccepted)
+	jobID, _ := responseData(t, response)["id"].(string)
+	waitForState := func(matches func(jobs.Job) bool) jobs.Job {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			job, err := service.Get(jobID)
+			if err == nil && matches(job) {
+				return job
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		job, _ := service.Get(jobID)
+		t.Fatalf("unexpected job state: %+v", job)
+		return job
+	}
+	waiting := waitForState(func(job jobs.Job) bool {
+		return job.Status == jobs.StatusRunning && job.ProgressDetail != nil && job.ProgressDetail.Stage == operationprogress.StageRoomWaiting
+	})
+	if !strings.Contains(waiting.Message, "mod-task") {
+		t.Fatalf("blocking task missing: %s", waiting.Message)
+	}
+	response = performJSON(router, http.MethodPost, "/api/v2/jobs/"+jobID+"/cancel", nil, nil, "")
+	assertStatus(t, response, http.StatusAccepted)
+	waitForState(func(job jobs.Job) bool { return job.Status == jobs.StatusCanceled })
+	release()
+	if running, _ := control.IsRunning(context.Background(), "wait_stop", "Master"); !running {
+		t.Fatal("canceled stop reached the runtime")
+	}
+
+	response = performJSON(router, http.MethodPost, path, map[string]interface{}{}, nil, "")
+	assertStatus(t, response, http.StatusAccepted)
+	jobID, _ = responseData(t, response)["id"].(string)
+	waitForState(func(job jobs.Job) bool { return job.Status == jobs.StatusSucceeded })
+	if running, _ := control.IsRunning(context.Background(), "wait_stop", "Master"); running {
+		t.Fatal("stop after release did not reach the runtime")
+	}
 }
 
 func TestRoomAPIRestartStopAndStartRetainPerWorldRuntimeModes(t *testing.T) {

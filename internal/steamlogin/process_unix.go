@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-func configureProcess(command *exec.Cmd) {
+// ConfigureProcess makes cancellation terminate the SteamCMD process group.
+func ConfigureProcess(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.WaitDelay = time.Second
 	command.Cancel = func() error {

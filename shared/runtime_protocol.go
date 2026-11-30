@@ -700,6 +700,8 @@ type RuntimeModResult struct {
 	FetchSource    RuntimeModFetchSource        `json:"fetch_source,omitempty"`
 	FetchAttempts  []RuntimeModFetchAttempt     `json:"fetch_attempts,omitempty"`
 	FetchLocation  *RuntimeModFetchLocation     `json:"fetch_location,omitempty"`
+
+	DownloadTimedOut bool `json:"download_timed_out,omitempty"`
 }
 
 type RuntimeGameVersionResult struct {

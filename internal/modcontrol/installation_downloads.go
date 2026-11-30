@@ -181,7 +181,8 @@ func (s *Service) downloadInstallationGroups(ctx context.Context, targets map[st
 		_, err := s.installer.UpdateInstallationMods(childCtx, placement.TargetID, placement.InstallationID, modIDs, output)
 		if err != nil {
 			status := "failed"
-			if errors.Is(err, runtimedriver.ErrModDownloadUncertain) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, runtimedriver.ErrModDownloadUncertain) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+				errors.Is(err, mods.ErrSteamCMDStalled) || errors.Is(err, mods.ErrSteamCMDTimeout) {
 				status = "uncertain"
 			}
 			err = errors.Join(err, checkpoint(status, err.Error()))

@@ -2,13 +2,15 @@ package jobs
 
 import (
 	"context"
-	"dont/internal/servicelogs"
-	"dont/shared"
 	"errors"
 	"fmt"
 	"log"
 	"sync"
 	"time"
+
+	"dont/internal/roomops"
+	"dont/internal/servicelogs"
+	"dont/shared"
 )
 
 var DefaultRetentionPolicy = RetentionPolicy{
@@ -59,17 +61,39 @@ type Service struct {
 	store               *Store
 	broker              *Broker
 	mu                  sync.Mutex
-	cancels             map[string]context.CancelFunc
+	runs                map[string]*jobRun
 	completionMu        sync.RWMutex
 	completionListeners []func(Job)
 	lifecycleListeners  []func(Job)
+}
+
+type jobRunKey struct{}
+
+type jobRun struct {
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	committed bool
+}
+
+// CommitExecution marks the point after which cancellation must not interrupt
+// a runner. If cancellation reached the runner first, execution must stop here.
+func CommitExecution(ctx context.Context) error {
+	if run, _ := ctx.Value(jobRunKey{}).(*jobRun); run != nil {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		run.committed = true
+	}
+	return ctx.Err()
 }
 
 func NewService(store *Store, broker *Broker) (*Service, error) {
 	if broker == nil {
 		broker = NewBroker()
 	}
-	service := &Service{store: store, broker: broker, cancels: make(map[string]context.CancelFunc)}
+	service := &Service{store: store, broker: broker, runs: make(map[string]*jobRun)}
 	events, err := store.RecoverInterrupted()
 	if err != nil {
 		return nil, fmt.Errorf("recover interrupted jobs: %w", err)
@@ -106,13 +130,15 @@ func (s *Service) SubmitFactory(kind, roomID, worldID string, targets []TargetSp
 			return errors.New("job runner factory returned nil")
 		}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &jobRun{cancel: cancel}
+	s.mu.Lock()
+	s.runs[job.ID] = run
+	s.mu.Unlock()
 	s.broker.Publish()
 	logJobEvent(job, "JOB_QUEUED", "info", "")
-	ctx, cancel := context.WithCancel(context.Background())
-	s.mu.Lock()
-	s.cancels[job.ID] = cancel
-	s.mu.Unlock()
-	go s.run(ctx, job.ID, runner)
+	ctx = context.WithValue(ctx, jobRunKey{}, run)
+	go s.run(roomops.WithJob(ctx, job.ID, job.Kind), job.ID, runner)
 	return job, nil
 }
 
@@ -125,7 +151,7 @@ func (s *Service) PauseIfIdle() (func(), error) {
 	defer s.submitMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.paused || len(s.cancels) != 0 {
+	if s.paused || len(s.runs) != 0 {
 		return nil, ErrServiceBusy
 	}
 	s.paused = true
@@ -133,15 +159,24 @@ func (s *Service) PauseIfIdle() (func(), error) {
 }
 
 func (s *Service) Cancel(jobID string) (Job, error) {
+	s.submitMu.Lock()
+	s.mu.Lock()
+	run := s.runs[jobID]
+	s.mu.Unlock()
+	s.submitMu.Unlock()
+	if run != nil {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		if run.committed {
+			return Job{}, ErrNotCancelable
+		}
+	}
 	job, _, err := s.store.RequestCancel(jobID)
 	if err != nil {
 		return Job{}, err
 	}
-	s.mu.Lock()
-	cancel := s.cancels[jobID]
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if run != nil {
+		run.cancel()
 	}
 	s.broker.Publish()
 	return job, nil
@@ -232,11 +267,11 @@ func (s *Service) notifyCompletion(job Job) {
 func (s *Service) run(ctx context.Context, jobID string, runner Runner) {
 	defer func() {
 		s.mu.Lock()
-		cancel := s.cancels[jobID]
-		delete(s.cancels, jobID)
+		run := s.runs[jobID]
+		delete(s.runs, jobID)
 		s.mu.Unlock()
-		if cancel != nil {
-			cancel()
+		if run != nil {
+			run.cancel()
 		}
 	}()
 	if running, _, err := s.store.MarkRunning(jobID); err != nil {

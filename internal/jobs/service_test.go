@@ -86,6 +86,35 @@ func TestCancelMarksUnfinishedTargetsAndJob(t *testing.T) {
 	}
 }
 
+func TestCancelRejectsExecutionAlreadyCommitted(t *testing.T) {
+	service, _ := newTestJobService(t)
+	started, finish := make(chan struct{}), make(chan struct{})
+	job, err := service.Submit("room.stop", "room-1", "", []TargetSpec{{ID: "master", Name: "Master"}}, func(ctx context.Context, report func(TargetResult)) error {
+		err := CommitExecution(ctx)
+		close(started)
+		<-finish
+		if err != nil {
+			return err
+		}
+		report(TargetResult{TargetID: "master", Status: StatusSucceeded})
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer close(finish)
+	<-started
+	if _, err := service.Cancel(job.ID); !errors.Is(err, ErrNotCancelable) {
+		t.Fatalf("expected cancellation to be rejected, got %v", err)
+	}
+	current, err := service.Get(job.ID)
+	if err != nil || current.CancelRequested {
+		t.Fatalf("unexpected job state: %+v, %v", current, err)
+	}
+	finish <- struct{}{}
+	waitForJob(t, service, job.ID, StatusSucceeded)
+}
+
 func TestAllFailedJobExposesTargetError(t *testing.T) {
 	service, _ := newTestJobService(t)
 	job, err := service.Submit("mod.install", "room-1", "", []TargetSpec{{ID: "1392778117", Name: "Workshop 1392778117"}}, func(_ context.Context, report func(TargetResult)) error {

@@ -148,7 +148,7 @@ func jobFailure(c *gin.Context, err error) {
 	case errors.Is(err, jobs.ErrNotFound):
 		Failure(c, http.StatusNotFound, "JOB_NOT_FOUND", "任务不存在", nil)
 	case errors.Is(err, jobs.ErrNotCancelable):
-		Failure(c, http.StatusConflict, "JOB_NOT_CANCELABLE", "任务已经结束，无法取消", nil)
+		Failure(c, http.StatusConflict, "JOB_NOT_CANCELABLE", "任务已进入执行阶段或已结束，当前无法取消", nil)
 	default:
 		Failure(c, http.StatusInternalServerError, "JOB_OPERATION_FAILED", "任务操作失败", nil)
 	}

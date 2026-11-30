@@ -2,6 +2,7 @@ package mods
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -172,6 +173,49 @@ func TestSteamCMDDownloadSessionClosesAfterIdleTimeout(t *testing.T) {
 	}
 }
 
+func TestSteamCMDDownloadSessionTimesOutAndReopensWithoutRetry(t *testing.T) {
+	executable, logPath := writeInteractiveSteamCMD(t)
+	runner := NewSteamCMDRunner(executable, t.TempDir(), "322330")
+	runner.stallTimeout = 800 * time.Millisecond
+	t.Cleanup(func() { _ = runner.Close() })
+
+	if err := runner.DownloadSession(context.Background(), []string{"998", "222"}, false, io.Discard); !errors.Is(err, ErrSteamCMDStalled) {
+		t.Fatalf("expected stall error, got %v", err)
+	}
+	runner.sessionMu.Lock()
+	session := runner.session
+	runner.sessionMu.Unlock()
+	if session != nil {
+		t.Fatal("stalled session was retained")
+	}
+	if err := runner.DownloadSession(context.Background(), []string{"111"}, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(commands), "workshop_download_item 322330 998") != 1 ||
+		strings.Contains(string(commands), "workshop_download_item 322330 222") ||
+		strings.Count(string(commands), "start\n") != 2 {
+		t.Fatalf("unexpected commands: %s", commands)
+	}
+}
+
+func TestSteamCMDDownloadBoundsBatchWithContinuousOutput(t *testing.T) {
+	executable := filepath.Join(t.TempDir(), "steamcmd")
+	script := "#!/bin/sh\nwhile true; do echo downloading; sleep 0.02; done\n"
+	if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewSteamCMDRunner(executable, t.TempDir(), "322330")
+	runner.stallTimeout = 500 * time.Millisecond
+	runner.downloadTimeout = 1200 * time.Millisecond
+	if err := runner.Download(context.Background(), []string{"111"}, false, io.Discard); !errors.Is(err, ErrSteamCMDTimeout) {
+		t.Fatalf("expected overall timeout, got %v", err)
+	}
+}
+
 func writeInteractiveSteamCMD(t *testing.T) (string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -186,7 +230,9 @@ func writeInteractiveSteamCMD(t *testing.T) (string, string) {
 		"  case \"$command\" in\n" +
 		"    workshop_download_item*)\n" +
 		"      set -- $command\n" +
-		"      if [ \"$3\" = \"999\" ]; then\n" +
+		"      if [ \"$3\" = \"998\" ]; then\n" +
+		"        sleep 60\n" +
+		"      elif [ \"$3\" = \"999\" ]; then\n" +
 		"        printf 'ERROR! Download item %s failed (I/O Operation Failed).\\n' \"$3\"\n" +
 		"      else\n" +
 		"        printf 'Success. Downloaded item %s\\n' \"$3\"\n" +

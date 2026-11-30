@@ -35,14 +35,14 @@ type InstallationUpdater struct {
 	leases  modpublication.Lease
 
 	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	locks map[string]chan struct{}
 }
 
 func NewInstallationUpdater(catalog installationContentCatalog, content modpublication.ContentSource, runtime *Runtime, leases modpublication.Lease) (*InstallationUpdater, error) {
 	if catalog == nil || content == nil || runtime == nil || leases == nil {
 		return nil, ErrInvalidRequest
 	}
-	return &InstallationUpdater{catalog: catalog, content: content, runtime: runtime, leases: leases, locks: make(map[string]*sync.Mutex)}, nil
+	return &InstallationUpdater{catalog: catalog, content: content, runtime: runtime, leases: leases, locks: make(map[string]chan struct{})}, nil
 }
 
 func (u *InstallationUpdater) UpdateInstallationMods(ctx context.Context, targetID, installationID string, modIDs []string, output io.Writer) (mods.ActionResult, error) {
@@ -64,9 +64,11 @@ func (u *InstallationUpdater) applyInstallationMods(ctx context.Context, targetI
 	if output == nil {
 		output = io.Discard
 	}
-	lock := u.installationLock(targetID, installationID)
-	lock.Lock()
-	defer lock.Unlock()
+	release, err := u.lockInstallation(ctx, targetID, installationID)
+	if err != nil {
+		return mods.ActionResult{}, err
+	}
+	defer release()
 
 	operationID := uuid.NewString()
 	planHash := installationContentPlanHash(targetID, installationID, modIDs)
@@ -132,9 +134,11 @@ func (u *InstallationUpdater) fetchLatestArtifacts(ctx context.Context, targetID
 	if output == nil {
 		output = io.Discard
 	}
-	lock := u.installationLock(targetID, installationID)
-	lock.Lock()
-	defer lock.Unlock()
+	release, err := u.lockInstallation(ctx, targetID, installationID)
+	if err != nil {
+		return nil, modpublication.TargetPlan{}, modpublication.RuntimeOperation{}, err
+	}
+	defer release()
 
 	operationID := uuid.NewString()
 	seedHash := installationContentPlanHash(targetID, installationID, modIDs)
@@ -243,14 +247,25 @@ func installationCatalogProgress(update operationprogress.Update) int {
 	}
 }
 
-func (u *InstallationUpdater) installationLock(targetID, installationID string) *sync.Mutex {
+func (u *InstallationUpdater) lockInstallation(ctx context.Context, targetID, installationID string) (func(), error) {
 	key := targetID + "\x00" + installationID
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.locks[key] == nil {
-		u.locks[key] = &sync.Mutex{}
+	lock := u.locks[key]
+	if lock == nil {
+		lock = make(chan struct{}, 1)
+		u.locks[key] = lock
 	}
-	return u.locks[key]
+	u.mu.Unlock()
+	select {
+	case lock <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-lock
+			return nil, err
+		}
+		return func() { <-lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func normalizedInstallationModIDs(values []string) []string {

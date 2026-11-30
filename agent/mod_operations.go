@@ -162,6 +162,7 @@ func (a *Agent) executeModAction(ctx context.Context, installation RuntimeInstal
 		*response, err = a.fetchModCache(ctx, installation, *request.Mod)
 	case shared.RuntimeActionModDownload:
 		err = a.modDownloadRunner.Download(ctx, installation, request.Mod.WorkshopIDs)
+		response.DownloadTimedOut = errors.Is(err, mods.ErrSteamCMDStalled) || errors.Is(err, mods.ErrSteamCMDTimeout) || errors.Is(err, context.DeadlineExceeded)
 		if err == nil {
 			err = moddistribution.LinkWorkshopMods(ctx, runtimeModServerPath(installation), installation.WorkshopContentPath, request.Mod.WorkshopIDs)
 		}

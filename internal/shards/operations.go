@@ -380,9 +380,21 @@ func (o *Operations) planWithOptions(action Action, roomID string, selectedWorld
 				}
 				return nil
 			}
+			if errors.Is(err, roomops.ErrBusy) {
+				for _, world := range worlds {
+					report(jobs.TargetResult{TargetID: world.ID, Status: jobs.StatusFailed, Error: &jobs.Error{Code: "ROOM_BUSY", Message: err.Error()}})
+				}
+				return nil
+			}
 			return err
 		}
 		defer release()
+		if action == ActionStop {
+			if err := jobs.CommitExecution(ctx); err != nil {
+				return err
+			}
+		}
+		operationprogress.Report(ctx, operationprogress.Update{Stage: operationprogress.StageRoomExecuting, Message: "正在执行房间操作"})
 		var activeLease *operationlease.Lease
 		if o.leases != nil {
 			lease, leaseErr := o.leases.Acquire(ctx, room.ID, leaseOperationKey, o.leaseTTL)

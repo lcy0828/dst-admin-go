@@ -6,6 +6,8 @@ import (
 )
 
 const (
+	StageRoomWaiting        = "room.waiting"
+	StageRoomExecuting      = "room.executing"
 	StageStartConfiguration = "start.configuration"
 	StageStartRouting       = "start.routing"
 	StageStartMods          = "start.mods"

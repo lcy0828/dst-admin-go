@@ -36,22 +36,29 @@ type steamDownloadProgressTracker struct {
 	sampledAt      time.Time
 }
 
-func (r *SteamCMDRunner) followDownloadProgress(ctx context.Context, processID int, workshopIDs []string) func() {
-	if !operationprogress.Enabled(ctx) {
+func (r *SteamCMDRunner) followDownloadProgress(ctx context.Context, processID int, workshopIDs []string, activity func()) func() {
+	reporting := operationprogress.Enabled(ctx)
+	if activity == nil && !reporting {
 		return func() {}
 	}
 	tracker := &steamDownloadProgressTracker{appID: r.AppID, sampledAt: time.Now()}
 	operationprogress.Report(ctx, tracker.update())
 	baselineBytes := steamWorkshopBytes(r.DownloadRoot, r.AppID, workshopIDs)
-	path := strings.TrimSpace(r.ContentLogPath)
-	if path == "" {
-		path = findSteamContentLog(r.Executable)
-	}
-	if path == "" {
-		path = findSteamProcessContentLog(ctx, processID)
-	}
+	lastBytes := baselineBytes
 	var stream *tail.Tail
 	var lines <-chan *tail.Line
+	path := ""
+	interval := 5 * time.Second
+	if reporting {
+		interval = 500 * time.Millisecond
+		path = strings.TrimSpace(r.ContentLogPath)
+		if path == "" {
+			path = findSteamContentLog(r.Executable)
+		}
+		if path == "" {
+			path = findSteamProcessContentLog(ctx, processID)
+		}
+	}
 	if path != "" {
 		_, statErr := os.Stat(path)
 		mustExist := statErr == nil
@@ -73,7 +80,7 @@ func (r *SteamCMDRunner) followDownloadProgress(ctx context.Context, processID i
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(500 * time.Millisecond)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -92,7 +99,12 @@ func (r *SteamCMDRunner) followDownloadProgress(ctx context.Context, processID i
 					}
 				}
 			case now := <-ticker.C:
-				currentBytes := steamWorkshopBytes(r.DownloadRoot, r.AppID, workshopIDs) - baselineBytes
+				bytes := steamWorkshopBytes(r.DownloadRoot, r.AppID, workshopIDs)
+				if activity != nil && bytes > lastBytes {
+					activity()
+				}
+				lastBytes = bytes
+				currentBytes := bytes - baselineBytes
 				if currentBytes < 0 {
 					currentBytes = 0
 				}

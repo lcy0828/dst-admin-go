@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -32,6 +33,8 @@ type steamCMDSession struct {
 	lines   chan string
 	done    chan struct{}
 	waitErr error
+	cancel  context.CancelFunc
+	output  *os.File
 }
 
 type SteamCMDRunner struct {
@@ -41,15 +44,86 @@ type SteamCMDRunner struct {
 	AppID          string
 	ContentLogPath string
 
-	callMu      sync.Mutex
-	sessionMu   sync.Mutex
-	session     *steamCMDSession
-	idleTimer   *time.Timer
-	idleTimeout time.Duration
-	active      bool
+	callOnce        sync.Once
+	callSlot        chan struct{}
+	sessionMu       sync.Mutex
+	session         *steamCMDSession
+	idleTimer       *time.Timer
+	idleTimeout     time.Duration
+	stallTimeout    time.Duration
+	downloadTimeout time.Duration
+	active          bool
 }
 
-const defaultSteamCMDSessionIdleTimeout = time.Minute
+const (
+	defaultSteamCMDSessionIdleTimeout = time.Minute
+	defaultSteamCMDStallTimeout       = 5 * time.Minute
+	// WorkshopDownloadLimit bounds a full batch, including SteamCMD admission.
+	WorkshopDownloadLimit = 45 * time.Minute
+)
+
+var (
+	ErrSteamCMDStalled = errors.New("SteamCMD 长时间无输出且下载字节无增长，请检查 Steam 连接后重试")
+	ErrSteamCMDTimeout = errors.New("SteamCMD 下载超时，请检查 Steam 连接后重试")
+)
+
+func (r *SteamCMDRunner) downloadContext(ctx context.Context) (context.Context, func(), func()) {
+	limit := r.downloadTimeout
+	if limit <= 0 {
+		limit = WorkshopDownloadLimit
+	}
+	idle := r.stallTimeout
+	if idle <= 0 {
+		idle = defaultSteamCMDStallTimeout
+	}
+	deadline, end := context.WithTimeoutCause(ctx, limit, ErrSteamCMDTimeout)
+	watched, cancel := context.WithCancelCause(deadline)
+	var mu sync.Mutex
+	last := time.Now()
+	var timer *time.Timer
+	mu.Lock()
+	timer = time.AfterFunc(idle, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if watched.Err() != nil {
+			return
+		}
+		if remaining := idle - time.Since(last); remaining > 0 {
+			timer.Reset(remaining)
+			return
+		}
+		cancel(ErrSteamCMDStalled)
+	})
+	mu.Unlock()
+	return watched, func() {
+			mu.Lock()
+			last = time.Now()
+			mu.Unlock()
+		}, func() {
+			cancel(nil)
+			end()
+			timer.Stop()
+		}
+}
+
+func downloadContextError(ctx context.Context) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return fmt.Errorf("%w: %w", ErrSteamCMDDownload, cause)
+	}
+	return nil
+}
+
+type steamActivityWriter struct {
+	io.Writer
+	activity func()
+}
+
+func (w steamActivityWriter) Write(value []byte) (int, error) {
+	if len(value) > 0 {
+		w.activity()
+	}
+	return w.Writer.Write(value)
+}
 
 var (
 	steamCMDDownloadSuccessPattern = regexp.MustCompile(`(?i)Success\. Downloaded item ([1-9][0-9]{0,19})`)
@@ -79,30 +153,46 @@ func (r *SteamCMDRunner) Download(ctx context.Context, ids []string, validate bo
 		}
 	}
 	arguments = append(arguments, "+quit")
+	ctx, activity, stop := r.downloadContext(ctx)
+	defer stop()
+	if output == nil {
+		output = io.Discard
+	}
+	output = steamActivityWriter{Writer: output, activity: activity}
 	if r.SteamLogin != nil {
 		account, release, err := r.SteamLogin.AnonymousUsage(r.Executable)
 		if err != nil {
 			return err
 		}
 		if account {
-			return r.SteamLogin.RunObserved(ctx, r.Executable, arguments, output, func(pid int) func() { return r.followDownloadProgress(ctx, pid, ids) })
+			err := r.SteamLogin.RunObserved(ctx, r.Executable, arguments, output, func(pid int) func() {
+				return r.followDownloadProgress(ctx, pid, ids, activity)
+			})
+			if ctxErr := downloadContextError(ctx); ctxErr != nil {
+				return ctxErr
+			}
+			return err
 		}
 		defer release()
 	}
 	command := exec.CommandContext(ctx, r.Executable, arguments...)
-	if output == nil {
-		output = io.Discard
-	}
+	steamlogin.ConfigureProcess(command)
 	tail := &boundedTailWriter{limit: 64 * 1024}
 	writer := io.MultiWriter(output, tail)
 	command.Stdout = writer
 	command.Stderr = writer
 	if err := command.Start(); err != nil {
+		if ctxErr := downloadContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return fmt.Errorf("%w: %v", ErrSteamCMDDownload, err)
 	}
-	stopProgress := r.followDownloadProgress(ctx, command.Process.Pid, ids)
+	stopProgress := r.followDownloadProgress(ctx, command.Process.Pid, ids, activity)
 	runErr := command.Wait()
 	stopProgress()
+	if ctxErr := downloadContextError(ctx); ctxErr != nil {
+		return ctxErr
+	}
 	if failure := steamCMDOutputFailure(tail.String()); failure != "" {
 		return fmt.Errorf("%w: %s", ErrSteamCMDDownload, failure)
 	}
@@ -119,14 +209,26 @@ func (r *SteamCMDRunner) DownloadSession(ctx context.Context, ids []string, vali
 	if r.Executable == "" {
 		return ErrSteamCMDUnavailable
 	}
+	r.callOnce.Do(func() { r.callSlot = make(chan struct{}, 1) })
+	waitCtx, stopWaiting := context.WithTimeoutCause(ctx, WorkshopDownloadLimit, ErrSteamCMDTimeout)
+	defer stopWaiting()
+	select {
+	case r.callSlot <- struct{}{}:
+		defer func() { <-r.callSlot }()
+	case <-waitCtx.Done():
+		return downloadContextError(waitCtx)
+	}
+	if err := downloadContextError(waitCtx); err != nil {
+		return err
+	}
+	ctx = waitCtx
+
 	if r.SteamLogin != nil {
 		account, release, err := r.SteamLogin.AnonymousUsage(r.Executable)
 		if err != nil {
 			return err
 		}
 		if account {
-			r.callMu.Lock()
-			defer r.callMu.Unlock()
 			r.sessionMu.Lock()
 			r.closeSessionLocked(false)
 			r.sessionMu.Unlock()
@@ -142,8 +244,8 @@ func (r *SteamCMDRunner) DownloadSession(ctx context.Context, ids []string, vali
 		output = io.Discard
 	}
 
-	r.callMu.Lock()
-	defer r.callMu.Unlock()
+	ctx, activity, stop := r.downloadContext(ctx)
+	defer stop()
 	items := make([]shared.ModDownloadProgress, len(ids))
 	for index, id := range ids {
 		items[index] = shared.ModDownloadProgress{WorkshopID: id, Status: "queued"}
@@ -163,33 +265,45 @@ func (r *SteamCMDRunner) DownloadSession(ctx context.Context, ids []string, vali
 		return err
 	}
 
+	stopCancel := context.AfterFunc(ctx, session.cancel)
+	defer stopCancel()
+
 	if fresh {
 		if _, err := io.WriteString(session.stdin, "force_install_dir "+steamCMDQuote(r.DownloadRoot)+"\nlogin anonymous\n"); err != nil {
 			r.finishSessionCall(session, true)
+			if ctxErr := downloadContextError(ctx); ctxErr != nil {
+				return ctxErr
+			}
 			return fmt.Errorf("%w: %v", ErrSteamCMDDownload, err)
 		}
 	}
 	for index, id := range ids {
 		var itemMu sync.Mutex
 		items[index].Status = "downloading"
-		itemCtx := operationprogress.WithReporter(ctx, func(update operationprogress.Update) {
-			itemMu.Lock()
-			defer itemMu.Unlock()
-			if update.CurrentBytes > 0 || update.TotalBytes > 0 {
-				items[index].CurrentBytes, items[index].TotalBytes, items[index].BytesPerSecond = update.CurrentBytes, update.TotalBytes, update.BytesPerSecond
-			}
-			update.Items = append([]shared.ModDownloadProgress(nil), items...)
-			update.WorkshopID, update.CurrentItem, update.TotalItems = id, index+1, len(ids)
-			update.Percent = (index*100 + min(100, max(0, update.Percent))) / len(ids)
-			update.Message = fmt.Sprintf("模组 %d/%d · Workshop %s · %s", index+1, len(ids), id, update.Message)
-			operationprogress.Report(ctx, update)
-		})
+		itemCtx := ctx
+		if operationprogress.Enabled(ctx) {
+			itemCtx = operationprogress.WithReporter(ctx, func(update operationprogress.Update) {
+				itemMu.Lock()
+				defer itemMu.Unlock()
+				if update.CurrentBytes > 0 || update.TotalBytes > 0 {
+					items[index].CurrentBytes, items[index].TotalBytes, items[index].BytesPerSecond = update.CurrentBytes, update.TotalBytes, update.BytesPerSecond
+				}
+				update.Items = append([]shared.ModDownloadProgress(nil), items...)
+				update.WorkshopID, update.CurrentItem, update.TotalItems = id, index+1, len(ids)
+				update.Percent = (index*100 + min(100, max(0, update.Percent))) / len(ids)
+				update.Message = fmt.Sprintf("模组 %d/%d · Workshop %s · %s", index+1, len(ids), id, update.Message)
+				operationprogress.Report(ctx, update)
+			})
+		}
 		operationprogress.Report(itemCtx, operationprogress.Update{Stage: operationprogress.StageModCache, Message: "开始下载"})
 		// SteamCMD remains logged in. Follow each item before issuing its command
 		// so the next mod never inherits the previous mod's byte total.
-		stopProgress := r.followDownloadProgress(itemCtx, session.command.Process.Pid, []string{id})
-		err := r.downloadSessionItem(itemCtx, session, id, validate, output)
+		stopProgress := r.followDownloadProgress(itemCtx, session.command.Process.Pid, []string{id}, activity)
+		err := r.downloadSessionItem(itemCtx, session, id, validate, output, activity)
 		stopProgress()
+		if ctxErr := downloadContextError(ctx); ctxErr != nil {
+			err = ctxErr
+		}
 		if err != nil {
 			items[index].Status, items[index].Message, items[index].BytesPerSecond = "failed", err.Error(), 0
 			operationprogress.Report(itemCtx, operationprogress.Update{Stage: operationprogress.StageModCache, Message: "下载失败"})
@@ -202,11 +316,16 @@ func (r *SteamCMDRunner) DownloadSession(ctx context.Context, ids []string, vali
 		}
 		operationprogress.Report(itemCtx, operationprogress.Update{Stage: operationprogress.StageModCache, Percent: 100, Message: "下载完成"})
 	}
+	stopCancel()
+	if err := downloadContextError(ctx); err != nil {
+		r.finishSessionCall(session, true)
+		return err
+	}
 	r.finishSessionCall(session, false)
 	return nil
 }
 
-func (r *SteamCMDRunner) downloadSessionItem(ctx context.Context, session *steamCMDSession, id string, validate bool, output io.Writer) error {
+func (r *SteamCMDRunner) downloadSessionItem(ctx context.Context, session *steamCMDSession, id string, validate bool, output io.Writer, activity func()) error {
 	command := "workshop_download_item " + r.AppID + " " + id
 	if validate {
 		command += " validate"
@@ -218,7 +337,7 @@ func (r *SteamCMDRunner) downloadSessionItem(ctx context.Context, session *steam
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%w: %v", ErrSteamCMDDownload, ctx.Err())
+			return downloadContextError(ctx)
 		case line, ok := <-session.lines:
 			if !ok {
 				failure := steamCMDOutputFailure(tail.String())
@@ -231,10 +350,11 @@ func (r *SteamCMDRunner) downloadSessionItem(ctx context.Context, session *steam
 						return fmt.Errorf("%w: %v", ErrSteamCMDDownload, session.waitErr)
 					}
 				case <-ctx.Done():
-					return fmt.Errorf("%w: %v", ErrSteamCMDDownload, ctx.Err())
+					return downloadContextError(ctx)
 				}
 				return fmt.Errorf("%w: SteamCMD exited before all Workshop items completed", ErrSteamCMDDownload)
 			}
+			activity()
 			line += "\n"
 			_, _ = io.WriteString(output, line)
 			_, _ = io.WriteString(tail, line)
@@ -244,15 +364,6 @@ func (r *SteamCMDRunner) downloadSessionItem(ctx context.Context, session *steam
 			if match := steamCMDDownloadSuccessPattern.FindStringSubmatch(line); len(match) == 2 && match[1] == id {
 				return nil
 			}
-		case <-session.done:
-			failure := steamCMDOutputFailure(tail.String())
-			if failure != "" {
-				return fmt.Errorf("%w: %s", ErrSteamCMDDownload, failure)
-			}
-			if session.waitErr != nil {
-				return fmt.Errorf("%w: %v", ErrSteamCMDDownload, session.waitErr)
-			}
-			return fmt.Errorf("%w: SteamCMD exited before all Workshop items completed", ErrSteamCMDDownload)
 		}
 	}
 }
@@ -266,35 +377,44 @@ func (r *SteamCMDRunner) ensureSessionLocked() (*steamCMDSession, bool, error) {
 			return r.session, false, nil
 		}
 	}
-	command := exec.Command(r.Executable)
+	ctx, cancel := context.WithCancel(context.Background())
+	command := exec.CommandContext(ctx, r.Executable)
+	steamlogin.ConfigureProcess(command)
 	pipeReader, pipeWriter, err := os.Pipe()
 	if err != nil {
+		cancel()
 		return nil, false, fmt.Errorf("%w: %v", ErrSteamCMDDownload, err)
 	}
 	command.Stdout, command.Stderr = pipeWriter, pipeWriter
 	stdin, err := command.StdinPipe()
 	if err != nil {
+		cancel()
 		_ = pipeReader.Close()
 		_ = pipeWriter.Close()
 		return nil, false, fmt.Errorf("%w: %v", ErrSteamCMDDownload, err)
 	}
 	if err := command.Start(); err != nil {
+		cancel()
 		_ = stdin.Close()
 		_ = pipeReader.Close()
 		_ = pipeWriter.Close()
 		return nil, false, fmt.Errorf("%w: %v", ErrSteamCMDDownload, err)
 	}
 	_ = pipeWriter.Close()
-	session := &steamCMDSession{command: command, stdin: stdin, lines: make(chan string, 128), done: make(chan struct{})}
+	session := &steamCMDSession{command: command, stdin: stdin, lines: make(chan string, 128), done: make(chan struct{}), cancel: cancel, output: pipeReader}
 	r.session = session
 	go func() {
+		defer pipeReader.Close()
+		defer close(session.lines)
 		scanner := bufio.NewScanner(pipeReader)
 		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 		for scanner.Scan() {
-			session.lines <- scanner.Text()
+			select {
+			case session.lines <- scanner.Text():
+			case <-ctx.Done():
+				return
+			}
 		}
-		_ = pipeReader.Close()
-		close(session.lines)
 	}()
 	go func() {
 		session.waitErr = command.Wait()
@@ -337,19 +457,23 @@ func (r *SteamCMDRunner) closeSessionLocked(graceful bool) {
 	if session == nil {
 		return
 	}
+	defer session.cancel()
+	defer session.output.Close()
 	if graceful {
+		// Leave the process a short opportunity to exit and then reap it.
+		timer := time.AfterFunc(2*time.Second, session.cancel)
+		defer timer.Stop()
 		_, _ = io.WriteString(session.stdin, "quit\n")
+		_ = session.stdin.Close()
 		select {
 		case <-session.done:
-			_ = session.stdin.Close()
 			return
 		case <-time.After(2 * time.Second):
 		}
 	}
+	session.cancel()
 	_ = session.stdin.Close()
-	if session.command.Process != nil {
-		_ = session.command.Process.Kill()
-	}
+	<-session.done
 }
 
 func (r *SteamCMDRunner) Close() error {

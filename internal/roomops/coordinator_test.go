@@ -3,8 +3,11 @@ package roomops
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"dont/internal/operationprogress"
 )
 
 func TestAcquireSerializesRoomOperationsAndAllowsNestedLease(t *testing.T) {
@@ -98,6 +101,29 @@ func TestAcquireHonorsCancellation(t *testing.T) {
 	if _, _, err := Acquire(ctx, "room-cancel"); err == nil {
 		t.Fatal("canceled acquisition unexpectedly succeeded")
 	}
+}
+
+func TestAcquireReportsBlockingJobAndTimesOut(t *testing.T) {
+	const roomID = "room-wait-timeout"
+	_, release, err := Acquire(WithJob(context.Background(), "blocking-job", "mod.update.check"), roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	var update operationprogress.Update
+	ctx := operationprogress.WithReporter(context.Background(), func(value operationprogress.Update) { update = value })
+	if _, _, err := acquire(ctx, roomID, 5*time.Millisecond); !errors.Is(err, ErrBusy) {
+		t.Fatalf("expected busy error, got %v", err)
+	}
+	if update.Stage != operationprogress.StageRoomWaiting || !strings.Contains(update.Message, "blocking-job") {
+		t.Fatalf("unexpected wait progress: %+v", update)
+	}
+	release()
+	_, free, err := TryAcquire(context.Background(), roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	free()
 }
 
 func TestAcquireManyAllowsNestedAccessToEveryLeasedRoom(t *testing.T) {

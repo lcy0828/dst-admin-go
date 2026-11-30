@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"dont/internal/operationprogress"
+
 	"github.com/google/uuid"
 	"github.com/jinzhu/gorm"
 )
@@ -202,7 +204,8 @@ func (s *Store) UpdateProgressDetail(jobID string, update ProgressUpdate) (Job, 
 		return Job{}, Event{}, ErrInvalidStatus
 	}
 	if update.Progress < current.Progress {
-		if update.Detail == nil || len(update.Detail.Items) == 0 && len(update.Detail.Worlds) == 0 {
+		roomStage := update.Detail != nil && (update.Detail.Stage == operationprogress.StageRoomWaiting || update.Detail.Stage == operationprogress.StageRoomExecuting)
+		if !roomStage && (update.Detail == nil || len(update.Detail.Items) == 0 && len(update.Detail.Worlds) == 0) {
 			tx.Rollback()
 			job, err := s.Get(jobID)
 			return job, Event{}, err

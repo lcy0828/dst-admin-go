@@ -18,6 +18,7 @@ import (
 	"dont/internal/mods"
 	"dont/internal/operationprogress"
 	"dont/internal/players"
+	"dont/internal/roomops"
 	"dont/internal/rooms"
 )
 
@@ -212,7 +213,7 @@ func (s *Service) submitChecked(roomID string, action DueAction, request ApplyRe
 			ctx = context.WithValue(ctx, applyRequestKey{}, request)
 			ctx = operationprogress.WithReporter(ctx, func(update operationprogress.Update) {
 				progress := update.Percent
-				if progress <= 0 {
+				if progress <= 0 && update.Stage != operationprogress.StageRoomWaiting {
 					progress = 10
 				}
 				_, _ = s.jobs.UpdateProgressDetail(job.ID, jobs.ProgressUpdate{
@@ -232,8 +233,13 @@ func (s *Service) submitChecked(roomID string, action DueAction, request ApplyRe
 				state, runErr = s.check(ctx, roomID, job.ID, action == DueCheck)
 			}
 			if runErr != nil {
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return runErr
+				}
 				code := state.ErrorCode
-				if code == "" {
+				if errors.Is(runErr, roomops.ErrBusy) {
+					code = "ROOM_BUSY"
+				} else if code == "" {
 					code = updateErrorCode(runErr)
 				}
 				report(jobs.TargetResult{TargetID: target.ID, Status: jobs.StatusFailed, Error: &jobs.Error{Code: code, Message: runErr.Error()}})
@@ -359,7 +365,7 @@ func (s *Service) downloadUpdates(ctx context.Context, state State, ids []string
 	if state, err = s.saveState(state); err != nil {
 		return state, err
 	}
-	operationprogress.Report(ctx, operationprogress.Update{Percent: 10, Message: "正在运行机器上直接更新房间模组"})
+	operationprogress.Report(ctx, operationprogress.Update{Stage: operationprogress.StageModCache, Percent: 10, Message: "正在运行机器上直接更新房间模组"})
 	downloadCtx := operationprogress.WithReporter(ctx, func(update operationprogress.Update) {
 		update.Percent = 10 + min(100, max(0, update.Percent))/2
 		operationprogress.Report(ctx, update)
@@ -368,8 +374,19 @@ func (s *Service) downloadUpdates(ctx context.Context, state State, ids []string
 	if err != nil {
 		return s.fail(state, "MOD_UPDATE_PLAN_CHANGED", err, nil)
 	}
+	downloadCtx, cancel := context.WithTimeoutCause(downloadCtx, mods.WorkshopDownloadLimit, mods.ErrSteamCMDTimeout)
+	defer cancel()
 	result, err := s.content.UpdateRoomMods(downloadCtx, state.RoomID, ids, io.Discard)
+	if cause := context.Cause(downloadCtx); cause != nil && !errors.Is(err, cause) {
+		err = errors.Join(err, cause)
+	}
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return s.fail(state, "JOB_CANCELED", errors.Join(errors.New("已取消面板模组更新任务"), err), nil)
+		}
+		if errors.Is(err, mods.ErrSteamCMDStalled) || errors.Is(err, mods.ErrSteamCMDTimeout) {
+			return s.fail(state, "STEAMCMD_DOWNLOAD_TIMEOUT", err, nil)
+		}
 		return s.fail(state, "MOD_RUNTIME_UPDATE_FAILED", err, nil)
 	}
 	// The user may have disabled every requested Mod since the check.
@@ -544,6 +561,9 @@ func (s *Service) applyWhenEmpty(ctx context.Context, roomID, jobID string) (Sta
 func (s *Service) restartPrepared(ctx context.Context, roomID, jobID string, state State, affected ...string) (State, error) {
 	if err := s.validatePendingScope(ctx, state); err != nil {
 		return s.fail(state, "MOD_UPDATE_RECOVERY_REQUIRED", err, nil)
+	}
+	if err := jobs.CommitExecution(ctx); err != nil {
+		return state, err
 	}
 	state.Status, state.NextActionAt = StatusActivating, nil
 	state.ErrorCode, state.ErrorMessage = "", ""

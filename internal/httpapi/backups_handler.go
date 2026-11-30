@@ -12,6 +12,7 @@ import (
 
 	backupapi "dont/internal/backups"
 	"dont/internal/jobs"
+	"dont/internal/roomops"
 	"dont/internal/rooms"
 	"dont/internal/runtimeguard"
 
@@ -250,6 +251,8 @@ func (h *BackupHandler) prune(c *gin.Context) {
 
 func backupFailure(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, roomops.ErrBusy):
+		Failure(c, http.StatusConflict, "ROOM_BUSY", err.Error(), nil)
 	case errors.Is(err, backupapi.ErrBackupNotFound):
 		Failure(c, http.StatusNotFound, "BACKUP_NOT_FOUND", "备份不存在", nil)
 	case errors.Is(err, backupapi.ErrInvalidName), errors.Is(err, backupapi.ErrSnapshotPolicyInvalid):
@@ -280,6 +283,9 @@ func backupFailure(c *gin.Context, err error) {
 }
 
 func backupErrorCode(err error, fallback string) string {
+	if errors.Is(err, roomops.ErrBusy) {
+		return "ROOM_BUSY"
+	}
 	if errors.Is(err, runtimeguard.ErrRemoteMutationUnavailable) {
 		return runtimeguard.ErrorCode
 	}
