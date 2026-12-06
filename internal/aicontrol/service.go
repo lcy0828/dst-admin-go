@@ -26,6 +26,7 @@ type Service struct {
 	mcpSlots   chan struct{}
 	toolSlots  chan struct{}
 	taskSlots  chan struct{}
+	admission  time.Duration
 	catalog    *apicontract.Catalog
 	mcpOnce    sync.Once
 	mcpHandler http.Handler
@@ -34,8 +35,91 @@ type Service struct {
 	search     *intent.Service
 }
 
+// admissionWait bounds how long a call queues for an execution slot. Execution
+// concurrency is unchanged; a short burst (one overview issuing two reads while
+// a notification poll runs) waits briefly instead of failing, and sustained
+// saturation still returns ErrBusy.
+const admissionWait = 2 * time.Second
+
 func New(store *Store, backend Backend) *Service {
-	return &Service{Store: store, backend: backend, slots: make(chan struct{}, 2), mcpSlots: make(chan struct{}, 16), toolSlots: make(chan struct{}, 2), taskSlots: make(chan struct{}, 2)}
+	return &Service{Store: store, backend: backend, slots: make(chan struct{}, 2), mcpSlots: make(chan struct{}, 16), toolSlots: make(chan struct{}, 2), taskSlots: make(chan struct{}, 2), admission: admissionWait}
+}
+
+// acquire takes one slot, queueing for at most the admission wait. Nothing has
+// been reserved or dispatched when it fails.
+func (s *Service) acquire(ctx context.Context, slots chan struct{}) (func(), error) {
+	release := func() { <-slots }
+	select {
+	case slots <- struct{}{}:
+		return release, nil
+	default:
+	}
+	if s.admission <= 0 {
+		return nil, ErrBusy
+	}
+	timer := time.NewTimer(s.admission)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+		return release, nil
+	case <-timer.C:
+		return nil, ErrBusy
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// admit reserves a tool execution slot and records the call as executing.
+// With dedupe, a request identity that already exists yields that original call
+// and reserves nothing. retain runs under the store lock before a new call is
+// stored. The slot is awaited without the lock, so a queued call never delays
+// receipts or duplicate detection for other requests.
+func (s *Service) admit(ctx context.Context, call *Call, dedupe bool, retain func() error) (release func(), original *Call, err error) {
+	find := func() (*Call, error) {
+		if !dedupe {
+			return nil, nil
+		}
+		var old Call
+		result := s.Store.db.Table(s.Store.callTable).Where("call_key = ?", call.CallKey).First(&old)
+		if result.RecordNotFound() {
+			return nil, nil
+		}
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		if old.Fingerprint != call.Fingerprint {
+			return nil, ErrConflict
+		}
+		return &old, nil
+	}
+	s.Store.mu.Lock()
+	original, err = find()
+	if original != nil || err != nil {
+		s.Store.mu.Unlock()
+		return nil, original, err
+	}
+	select {
+	case s.toolSlots <- struct{}{}:
+	default:
+		s.Store.mu.Unlock()
+		if _, err = s.acquire(ctx, s.toolSlots); err != nil {
+			return nil, nil, err
+		}
+		s.Store.mu.Lock()
+		// The same request may have been admitted while this one queued.
+		original, err = find()
+	}
+	if original == nil && err == nil {
+		if err = retain(); err == nil {
+			err = s.Store.db.Table(s.Store.callTable).Create(call).Error
+		}
+	}
+	s.Store.mu.Unlock()
+	if original != nil || err != nil {
+		<-s.toolSlots
+		return nil, original, err
+	}
+	return func() { <-s.toolSlots }, nil, nil
 }
 
 // ConfigureAPI is called once during application construction.
@@ -188,44 +272,23 @@ func (s *Service) Invoke(ctx context.Context, p Principal, name string, raw json
 	if call.RoomID == "" {
 		call.RoomID = p.RoomID
 	}
-	s.Store.mu.Lock()
 	if tool.Mutation {
 		call.CallKey = digest(p.ID + "\x00" + a.RequestID)
 		call.Fingerprint = digest(name + "\x00" + string(encoded))
-		var old Call
-		result := s.Store.db.Table(s.Store.callTable).Where("call_key = ?", call.CallKey).First(&old)
-		if result.Error == nil {
-			s.Store.mu.Unlock()
-			if old.Fingerprint != call.Fingerprint {
-				return Invocation{}, ErrConflict
-			}
-			return invocation(old), nil
-		}
-		if !result.RecordNotFound() {
-			s.Store.mu.Unlock()
-			return Invocation{}, result.Error
-		}
 	} else {
 		call.CallKey = call.ID
 	}
 	// Limit actual tool executions, including calls inside one MCP batch.
 	// Request slots are separate so a chat can invoke its tools without deadlock.
-	select {
-	case s.toolSlots <- struct{}{}:
-		defer func() { <-s.toolSlots }()
-	default:
-		s.Store.mu.Unlock()
-		return Invocation{}, ErrBusy
-	}
-	// Trim retained history on demand; no idle cleanup worker.
-	err = s.Store.prune()
-	if err == nil {
-		err = s.Store.db.Table(s.Store.callTable).Create(&call).Error
-	}
-	s.Store.mu.Unlock()
+	// History is trimmed on demand; there is no idle cleanup worker.
+	release, original, err := s.admit(ctx, &call, tool.Mutation, s.Store.prune)
 	if err != nil {
 		return Invocation{}, err
 	}
+	if original != nil {
+		return invocation(*original), nil
+	}
+	defer release()
 	return s.execute(ctx, p, call)
 }
 func invocation(c Call) Invocation {

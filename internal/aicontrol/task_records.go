@@ -3,6 +3,7 @@ package aicontrol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -109,6 +110,14 @@ func (s *Service) executeTask(ctx context.Context, p Principal, id string) (Task
 	}
 	result, e := s.BotExecute(ctx, p, in, true)
 	if e != nil {
+		if errors.Is(e, ErrBusy) {
+			// Admission refused this before anything was reserved or dispatched.
+			// Release the reservation so the same prepared task can be submitted
+			// again; every other failure stays unconfirmed.
+			if s.Store.db.Table(s.Store.taskTable).Where("id = ? AND state = ?", id, "submitted").UpdateColumn("state", "prepared").Error == nil {
+				return TaskResponse{}, e
+			}
+		}
 		return TaskResponse{State: "uncertain", TaskRef: id, Summary: "提交结果未确认。请查询原任务，不要重新准备或重发。"}, nil
 	}
 	return projectTaskResponse(r, result), nil

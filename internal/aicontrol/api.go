@@ -265,41 +265,20 @@ func (s *Service) invokeAPI(ctx context.Context, p Principal, name string, raw j
 	if room, ok := in.Path["roomId"].(string); ok {
 		call.RoomID = room
 	}
-	s.Store.mu.Lock()
 	if mutation {
 		call.CallKey = digest(p.ID + "\x00" + in.RequestID)
 		call.Fingerprint = digest(name + "\x00" + string(encoded))
-		var old Call
-		result := s.Store.db.Table(s.Store.callTable).Where("call_key = ?", call.CallKey).First(&old)
-		if result.Error == nil {
-			s.Store.mu.Unlock()
-			if old.Fingerprint != call.Fingerprint {
-				return Invocation{}, ErrConflict
-			}
-			return invocation(old), nil
-		}
-		if !result.RecordNotFound() {
-			s.Store.mu.Unlock()
-			return Invocation{}, result.Error
-		}
 	} else {
 		call.CallKey = call.ID
 	}
-	select {
-	case s.toolSlots <- struct{}{}:
-		defer func() { <-s.toolSlots }()
-	default:
-		s.Store.mu.Unlock()
-		return Invocation{}, ErrBusy
-	}
-	err = s.Store.prune()
-	if err == nil {
-		err = s.Store.db.Table(s.Store.callTable).Create(&call).Error
-	}
-	s.Store.mu.Unlock()
+	release, original, err := s.admit(ctx, &call, mutation, s.Store.prune)
 	if err != nil {
 		return Invocation{}, err
 	}
+	if original != nil {
+		return invocation(*original), nil
+	}
+	defer release()
 	timeout := 30 * time.Second
 	switch name {
 	case "api_previewGameRelease", "api_publishGameRelease", "api_retryGameRelease":

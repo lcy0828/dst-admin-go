@@ -568,45 +568,27 @@ func (s *Service) BotExecute(ctx context.Context, p Principal, in BotInput, writ
 	encoded, _ = json.Marshal(in)
 	fingerprint := digest(string(encoded))
 	key := digest(p.ID + "\x00bot\x00" + in.RequestID)
-	s.Store.mu.Lock()
-	var old Call
-	found := s.Store.db.Table(s.Store.callTable).Where("call_key = ?", key).First(&old)
-	if found.Error == nil {
-		s.Store.mu.Unlock()
-		if old.Fingerprint != fingerprint {
-			return BotResult{}, ErrConflict
-		}
-		return s.botReadCall(ctx, p, old, false)
-	}
-	if !found.RecordNotFound() {
-		s.Store.mu.Unlock()
-		return BotResult{}, found.Error
-	}
-	if e = s.Store.compactBotRecords(); e != nil {
-		s.Store.mu.Unlock()
-		return BotResult{}, e
-	}
-	var count int
-	if e = s.Store.db.Table(s.Store.callTable).Where("tool IN (?)", []string{"bot.read", "bot.write"}).Count(&count).Error; e != nil || count >= 10000 {
-		s.Store.mu.Unlock()
-		return BotResult{}, ErrBusy
-	}
-	select {
-	case s.toolSlots <- struct{}{}:
-		defer func() { <-s.toolSlots }()
-	default:
-		s.Store.mu.Unlock()
-		return BotResult{}, ErrBusy
-	}
 	call := Call{ID: uuid.NewString(), CallKey: key, Fingerprint: fingerprint, Source: p.ID, Tool: "bot.read", RoomID: in.RoomID, Arguments: string(encoded), Status: "executing", CreatedAt: time.Now().UTC()}
 	if write {
 		call.Tool = "bot.write"
 	}
-	e = s.Store.db.Table(s.Store.callTable).Create(&call).Error
-	s.Store.mu.Unlock()
+	release, old, e := s.admit(ctx, &call, true, func() error {
+		if e := s.Store.compactBotRecords(); e != nil {
+			return e
+		}
+		var count int
+		if e := s.Store.db.Table(s.Store.callTable).Where("tool IN (?)", []string{"bot.read", "bot.write"}).Count(&count).Error; e != nil || count >= 10000 {
+			return ErrBusy
+		}
+		return nil
+	})
 	if e != nil {
 		return BotResult{}, e
 	}
+	if old != nil {
+		return s.botReadCall(ctx, p, *old, false)
+	}
+	defer release()
 	result := BotResult{callID: call.ID, RequestID: in.RequestID, CapabilityID: c.ID, ContractVersion: 1, RoomID: in.RoomID, Status: "uncertain", Source: "platform", ResultKind: c.ResultKind, NextAction: "read_original", ExecutionOutcome: "unconfirmed", MayHaveExecuted: write}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -897,14 +879,13 @@ func (s *Service) BotResult(ctx context.Context, p Principal, room, request stri
 	if !s.Enabled() || !botRequestID.MatchString(request) || p.ID == "" || !p.AllowsRoom(room) {
 		return BotResult{}, ErrDenied
 	}
-	select {
-	case s.toolSlots <- struct{}{}:
-		defer func() { <-s.toolSlots }()
-	default:
-		return BotResult{}, ErrBusy
+	release, e := s.acquire(ctx, s.toolSlots)
+	if e != nil {
+		return BotResult{}, e
 	}
+	defer release()
 	var call Call
-	e := s.Store.db.Table(s.Store.callTable).Where("call_key = ? AND source = ? AND room_id = ?", digest(p.ID+"\x00bot\x00"+request), p.ID, room).First(&call).Error
+	e = s.Store.db.Table(s.Store.callTable).Where("call_key = ? AND source = ? AND room_id = ?", digest(p.ID+"\x00bot\x00"+request), p.ID, room).First(&call).Error
 	if e != nil {
 		if gorm.IsRecordNotFoundError(e) {
 			return BotResult{}, ErrUnavailable

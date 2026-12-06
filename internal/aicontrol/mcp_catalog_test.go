@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -310,5 +312,27 @@ func TestDiscoveryReturnsFilteredSchemaAndSharedMetadata(t *testing.T) {
 	item := value.Items[0]
 	if item.OperationID != "configureRoomBackupSchedule" || !slices.Contains(item.Tags, "backup") || !slices.Contains(item.Tags, "room") || item.Access != "write" || item.InputSchema["properties"] == nil {
 		t.Fatal(string(result))
+	}
+}
+
+// The plugin refuses to send a tool its connection does not list, so its fixed
+// read set has to stay inside the bot view.
+func TestBotViewCoversPluginFixedReads(t *testing.T) {
+	source, err := os.ReadFile("../../integrations/astrbot/astrbot_plugin_dst_companion/policy.py")
+	if err != nil {
+		t.Skip("plugin sources are not part of this checkout")
+	}
+	block := regexp.MustCompile(`(?s)READS = frozenset\(\s*\{(.*?)\}`).FindSubmatch(source)
+	if block == nil {
+		t.Fatal("plugin READS not found")
+	}
+	names := regexp.MustCompile(`"(api_[A-Za-z]+)"`).FindAllSubmatch(block[1], -1)
+	if len(names) < 10 {
+		t.Fatal("plugin READS not parsed", len(names))
+	}
+	for _, name := range names {
+		if !botMCPNames[string(name[1])] {
+			t.Errorf("bot view omits plugin read %s", name[1])
+		}
 	}
 }

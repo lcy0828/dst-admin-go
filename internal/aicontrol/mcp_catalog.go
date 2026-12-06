@@ -147,8 +147,10 @@ func (s *Service) mcpDefinition(tool Tool) *mcp.Tool {
 
 // The bot view includes the unified plugin's notification dependencies. Token
 // scope is still checked independently; a game-read token gains no log/stream
-// access simply because the dependencies appear in this view.
+// access simply because the dependencies appear in this view. The plugin only
+// sends tools this listing contains, so every fixed read it issues must be here.
 var botMCPNames = map[string]bool{
+	"api_listRoomPlayerActivity": true, "api_getRoomPlayerTrajectory": true, "api_getRoomPlayerCombat": true, "api_listRoomLocations": true,
 	"api_executeRoomTeleport": true, "api_cancelRoomTeleport": true, "api_getRoomTeleportPreview": true,
 	"api_getBotProtocol": true, "api_queryBotTask": true, "api_prepareBotTask": true, "api_getBotTask": true, "api_executeBotTask": true,
 	"api_giveRoomPlayerItem": true, "api_getRoomPlayerItemGrant": true,
@@ -173,6 +175,10 @@ func (s *Service) catalogMiddleware(definitions []*mcp.Tool) mcp.Middleware {
 	catalogHash := sha256.Sum256(encoded)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "tools/call" {
+				result, err := next(ctx, method, req)
+				return typedArgumentError(result), err
+			}
 			if method != "tools/list" {
 				return next(ctx, method, req)
 			}

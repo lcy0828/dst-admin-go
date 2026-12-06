@@ -47,7 +47,10 @@ func fixture(t *testing.T, backend Backend) (*Service, *Store) {
 			return json.RawMessage(`{"ok":true}`), nil
 		})
 	}
-	return New(store, backend), store
+	s := New(store, backend)
+	// Saturation tests should not sit through the production queueing bound.
+	s.admission = 20 * time.Millisecond
+	return s, store
 }
 func principal() Principal {
 	return Principal{ID: "page", RoomID: "room-a"}

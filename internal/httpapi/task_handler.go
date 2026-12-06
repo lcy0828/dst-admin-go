@@ -43,8 +43,14 @@ func (h *AIHandler) taskProtocol(c *gin.Context) {
 	if profile == "" {
 		profile = aicontrol.ProfilePanelManage
 	}
+	features := []string{"task-tools", "typed-task-parameters", "prepared-tasks", "original-result-recovery", "capability-revisions"}
+	if c.GetHeader("Authorization") != "" && !p.Restricted() {
+		// Advertise the gateway only to credentials it accepts; a plugin that
+		// negotiates it routes every shortcut read there without a fallback.
+		features = append(features, "companion-gateway-v1")
+	}
 	c.Header("Cache-Control", "no-store")
-	Success(c, 200, gin.H{"protocolVersions": []int{1, 2}, "preferredVersion": 2, "capabilityContractVersions": []int{1}, "profile": profile, "roomIds": p.RoomIDs, "roomId": p.RoomID, "features": []string{"task-tools", "typed-task-parameters", "prepared-tasks", "original-result-recovery", "capability-revisions", "companion-gateway-v1"}})
+	Success(c, 200, gin.H{"protocolVersions": []int{1, 2}, "preferredVersion": 2, "capabilityContractVersions": []int{1}, "profile": profile, "roomIds": p.RoomIDs, "roomId": p.RoomID, "features": features})
 }
 
 // This trusted plugin transport is intentionally excluded from model/MCP tools.
@@ -102,8 +108,15 @@ func (h *AIHandler) companionGateway(c *gin.Context) {
 }
 
 func companionFailure(c *gin.Context, err error) {
-	status, code, message := 422, "AI_INVALID", "请求参数不完整或不符合接口要求"
+	// An unclassified failure is not a validation verdict. Reporting it as
+	// AI_INVALID would tell the plugin a write was refused before dispatch.
+	status, code, message := 500, "AI_FAILED", "面板处理请求时出错；修改类请求请查询原任务，不要重复提交"
 	switch {
+	// Checked first: a failure after dispatch stays unconfirmed whatever it wraps.
+	case errors.Is(err, aicontrol.ErrUncertain):
+		status, code, message = 409, "AI_RESULT_UNCERTAIN", "结果尚未确认，请查询原任务，不要重复提交"
+	case errors.Is(err, aicontrol.ErrInvalid):
+		status, code, message = 422, "AI_INVALID", "请求参数不完整或不符合接口要求"
 	case errors.Is(err, aicontrol.ErrDenied):
 		status, code, message = 403, "AI_DENIED", "当前身份无权访问此操作、目标或回执"
 	case errors.Is(err, aicontrol.ErrConflict):
@@ -112,8 +125,6 @@ func companionFailure(c *gin.Context, err error) {
 		status, code, message = 429, "AI_BUSY", "请求较多，请稍后再试"
 	case errors.Is(err, aicontrol.ErrUnavailable):
 		status, code, message = 503, "AI_UNAVAILABLE", "当前连接或功能暂不可用"
-	case errors.Is(err, aicontrol.ErrUncertain):
-		status, code, message = 409, "AI_RESULT_UNCERTAIN", "结果尚未确认，请查询原任务，不要重复提交"
 	}
 	Failure(c, status, code, message, gin.H{"reason": err.Error(), "retryable": false})
 }

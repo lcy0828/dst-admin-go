@@ -125,12 +125,11 @@ func (s *Service) InvokeTask(ctx context.Context, p Principal, name string, raw 
 	if err != nil {
 		return TaskResponse{}, err
 	}
-	select {
-	case s.taskSlots <- struct{}{}:
-		defer func() { <-s.taskSlots }()
-	default:
-		return TaskResponse{}, ErrBusy
+	release, err := s.acquire(ctx, s.taskSlots)
+	if err != nil {
+		return TaskResponse{}, err
 	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if name == "dst_result" {

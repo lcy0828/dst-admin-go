@@ -103,6 +103,31 @@ func TestTaskPreparedWriteIsDurableAndNeverReplayed(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+func TestTaskSubmitRefusedByAdmissionStaysPreparedAndRunsOnceLater(t *testing.T) {
+	var calls atomic.Int32
+	s, _ := taskFixture(t, func(*apicontract.Operation, apicontract.Input) (json.RawMessage, error) {
+		calls.Add(1)
+		return json.RawMessage(`{"httpStatus":202,"data":{"id":"job-a","roomId":"room-a","status":"queued"}}`), nil
+	})
+	p := taskPrincipal(ProfileGameManage)
+	r := callTask(t, s, p, "dst_server_action", map[string]any{"room": "room-a", "action": "backup"})
+	execute := map[string]any{"mode": "execute", "taskRef": r.TaskRef}
+	raw, _ := json.Marshal(execute)
+	s.toolSlots <- struct{}{}
+	s.toolSlots <- struct{}{}
+	// A busy panel has not run the task; it must not be burned as unconfirmed.
+	if _, e := s.InvokeTask(context.Background(), p, "dst_run", raw); !errors.Is(e, ErrBusy) || calls.Load() != 0 {
+		t.Fatal(e, calls.Load())
+	}
+	<-s.toolSlots
+	<-s.toolSlots
+	if got := callTask(t, s, p, "dst_run", execute); got.State != "pending" || calls.Load() != 1 {
+		t.Fatal(got, calls.Load())
+	}
+	if got := callTask(t, s, p, "dst_run", execute); got.TaskRef != r.TaskRef || calls.Load() != 1 {
+		t.Fatal("submitted task dispatched again", got, calls.Load())
+	}
+}
 func TestTaskUncertainDispatchAndInterruptedReservationNeverRetry(t *testing.T) {
 	var calls atomic.Int32
 	s, store := taskFixture(t, func(*apicontract.Operation, apicontract.Input) (json.RawMessage, error) {

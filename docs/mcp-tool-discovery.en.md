@@ -102,6 +102,13 @@ accepted backup task, not a completed backup:
 - Failed calls may return `status: failed` with `data.error`. For `uncertain`,
   inspect real tasks or records before retrying a mutation. Protocol, credential
   or argument errors can also produce MCP errors.
+- Tool errors starting with `AI_BUSY`, `AI_DENIED`, `AI_INVALID` or `AI_CONFLICT`
+  are returned before execution, so the operation did not run; arguments that
+  violate a tool's schema also return `AI_INVALID`. Any other error does not
+  prove that nothing ran.
+- When a client disconnects before a call completes, a read stops and releases
+  its concurrency slot. A mutation, and a bot capability query carrying a
+  `requestId`, runs to completion and keeps its original receipt for read-back.
 - Download and stream tools return authenticated `data.resource` links.
   `fetched: false` means the contents have not been inspected or downloaded and
   no persistent subscription has been established.
@@ -210,4 +217,4 @@ replacement's vocabulary and retain deprecation notices.
 
 For ordinary-user game queries, use `api_queryRoomWorld` and `api_getRoomWorldQueryRun`. See [controlled read-only queries](controlled-world-queries.md) for the fixed allowlist, AstrBot tool permissions, limits and receipt semantics.
 
-The official AstrBot companion can use `?view=bot`, a bounded view of 14 dependencies including the four stable bot capability operations. Credential scope still filters this view. New capability schemas come from `api_listBotCapabilities`; the model does not load the full API catalog. Existing pagination=on/off behavior is preserved.
+The official AstrBot companion can use `?view=bot`, a bounded view of the plugin's fixed read and notification dependencies, including the four stable bot capability operations. Credential scope still filters this view. New capability schemas come from `api_listBotCapabilities`; the model does not load the full API catalog. Existing pagination=on/off behavior is preserved.

@@ -3,10 +3,13 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +120,35 @@ func TestCompanionGatewayRealRouterIdentityScopeAndDedup(t *testing.T) {
 	if out := request(input, false); out.Code != 403 {
 		t.Fatal("cross-group receipt", out.Code, out.Body)
 	}
+	t.Run("handshake-advertises-gateway-only-to-credentials-it-accepts", func(t *testing.T) {
+		_, scoped, e := store.CreateToken(aicontrol.TokenInput{Name: "room-limited maintainer", Days: 1, AdminID: session.Admin.ID, Profile: aicontrol.ProfilePanelManage, RoomIDs: []string{"room-test"}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		for token, accepted := range map[string]bool{secret: true, scoped: false} {
+			handshake := httptest.NewRequest("GET", "/api/v2/bot/protocol", nil)
+			handshake.Header.Set("Authorization", "Bearer "+token)
+			out := httptest.NewRecorder()
+			router.ServeHTTP(out, handshake)
+			var reply struct {
+				Data struct {
+					Features []string `json:"features"`
+				} `json:"data"`
+			}
+			if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &reply) != nil || slices.Contains(reply.Data.Features, "companion-gateway-v1") != accepted {
+				t.Fatalf("advertised gateway=%v, want %v: %d %s", !accepted, accepted, out.Code, out.Body)
+			}
+			body, _ := json.Marshal(aicontrol.GenericInput{Actor: actor, Mode: "find", Query: "备份"})
+			probe := httptest.NewRequest("POST", "/api/v2/bot/gateway", strings.NewReader(string(body)))
+			probe.Header.Set("Authorization", "Bearer "+token)
+			probe.Header.Set("Content-Type", "application/json")
+			out = httptest.NewRecorder()
+			router.ServeHTTP(out, probe)
+			if (out.Code == 200) != accepted {
+				t.Fatalf("gateway acceptance differs from the handshake: %d %s", out.Code, out.Body)
+			}
+		}
+	})
 	t.Run("frozen-python-plugin-new-native-API", func(t *testing.T) {
 		python := os.Getenv("DST_GENERIC_PYTHON")
 		if python == "" {
@@ -227,4 +259,37 @@ func TestCompanionGatewayRealRouterIdentityScopeAndDedup(t *testing.T) {
 			t.Fatalf("expected one actual native write, got %d", writes)
 		}
 	})
+}
+
+// The plugin treats AI_INVALID as "refused before dispatch". Only a real
+// validation verdict may use it; anything unclassified stays unconfirmed.
+func TestCompanionFailureKeepsUnclassifiedErrorsApartFromRefusals(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, test := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{aicontrol.ErrInvalid, 422, "AI_INVALID"},
+		{fmt.Errorf("%w: body.count", aicontrol.ErrInvalid), 422, "AI_INVALID"},
+		{aicontrol.ErrDenied, 403, "AI_DENIED"},
+		{aicontrol.ErrBusy, 429, "AI_BUSY"},
+		{aicontrol.ErrUncertain, 409, "AI_RESULT_UNCERTAIN"},
+		{fmt.Errorf("%w: %w", aicontrol.ErrUncertain, aicontrol.ErrInvalid), 409, "AI_RESULT_UNCERTAIN"},
+		{errors.New("database is locked"), 500, "AI_FAILED"},
+		{context.DeadlineExceeded, 500, "AI_FAILED"},
+	} {
+		out := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(out)
+		c.Request = httptest.NewRequest("POST", "/api/v2/bot/gateway", nil)
+		companionFailure(c, test.err)
+		var reply struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(out.Body.Bytes(), &reply) != nil || out.Code != test.status || reply.Error.Code != test.code {
+			t.Fatalf("%v: got %d %s, want %d %s", test.err, out.Code, out.Body, test.status, test.code)
+		}
+	}
 }

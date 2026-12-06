@@ -90,6 +90,10 @@ MCP `outputSchema` 描述实际调用回执，`structuredContent` 与文本结�
   空、未开启或没有问题。完整业务 Schema 用于解读，不强制套在截断回执上。
 - 调用失败可能返回 `status: failed` 与 `data.error`；结果不确定时为 `uncertain`，
   先核查实际任务或记录，再决定是否重试。协议、认证或参数错误也可能返回 MCP 错误。
+- 以 `AI_BUSY`、`AI_DENIED`、`AI_INVALID`、`AI_CONFLICT` 开头的工具错误在执行前返回，
+  接口没有运行；参数不符合工具 Schema 时同样返回 `AI_INVALID`。其他错误不能证明没有执行。
+- 客户端在调用完成前断开时，只读调用会停止并让出并发名额；修改操作，以及带
+  `requestId` 的机器人能力查询，会继续执行并保留原回执，可用原编号回读。
 - 下载和事件流工具返回 `data.resource` 认证链接。`fetched: false` 表示内容尚未读取；
   生成链接不代表已经下载文件、读取日志或建立持续订阅。
 - 玩家历史观测不是当前在线状态，存档文件时间不是离线时间，已保存的模组配置也不代表
@@ -184,4 +188,4 @@ MCP `outputSchema` 描述实际调用回执，`structuredContent` 与文本结�
 
 普通用户游戏查询可使用独立的 `api_queryRoomWorld` 与 `api_getRoomWorldQueryRun`。固定查询白名单、AstrBot 工具权限与回执说明见 [受控只读查询](controlled-world-queries.md)。
 
-AstrBot 伴随插件可使用 `?view=bot`：提供四个稳定 bot 能力入口、房间列表和高频读取依赖，共 14 项（仍按密钥范围过滤）。动态能力参数从 `api_listBotCapabilities` 获取，不将全部 API 加载给模型。保留现有 pagination=on/off 行为；接入示例见 [AstrBot 伴随助手](astrbot-companion.md)。
+AstrBot 伴随插件可使用 `?view=bot`：提供四个稳定 bot 能力入口、房间列表，以及插件固定读取与播报所依赖的接口（仍按密钥范围过滤）。动态能力参数从 `api_listBotCapabilities` 获取，不将全部 API 加载给模型。保留现有 pagination=on/off 行为；接入示例见 [AstrBot 伴随助手](astrbot-companion.md)。

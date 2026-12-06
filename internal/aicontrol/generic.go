@@ -5,6 +5,7 @@ package aicontrol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -161,12 +162,11 @@ func (s *Service) Generic(ctx context.Context, ceiling Principal, in GenericInpu
 	if !s.Enabled() || s.catalog == nil {
 		return nil, ErrUnavailable
 	}
-	select {
-	case s.taskSlots <- struct{}{}:
-		defer func() { <-s.taskSlots }()
-	default:
-		return nil, ErrBusy
+	release, err := s.acquire(ctx, s.taskSlots)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
 	p, err := s.companionPrincipal(ceiling, in.Actor)
 	if err != nil {
 		return nil, err
@@ -449,11 +449,16 @@ func (s *Service) Generic(ctx context.Context, ceiling Principal, in GenericInpu
 		}
 	}
 	if err != nil {
+		if result.CallID != "" && !errors.Is(err, ErrUncertain) {
+			// Dispatch was possible. Whatever failed afterwards cannot prove
+			// the operation did not run, so it must not read as a rejection.
+			err = fmt.Errorf("%w: %v", ErrUncertain, err)
+		}
 		return genericResult(record.ID, result), err
 	}
 	call, e := s.Store.call(result.CallID)
 	if e != nil {
-		return nil, e
+		return nil, fmt.Errorf("%w: %v", ErrUncertain, e)
 	}
 	return s.genericReceipt(ctx, p, in.Actor, record.ID, call, false)
 }
