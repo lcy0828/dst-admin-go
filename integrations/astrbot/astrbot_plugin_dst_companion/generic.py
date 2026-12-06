@@ -381,7 +381,7 @@ class GenericOperations:
                     await self.finish_reservation(request_id, "superseded")
                 return self.plugin.tasks.superseded(event)
             if write:
-                rejected = error.code in {"AI_DENIED", "AI_INVALID", "AI_AUTH_INVALID", "PERMISSION_DENIED",
+                rejected = error.code in {"AI_DENIED", "AI_INVALID", "AI_AUTH_INVALID", "AI_SCOPE_DENIED", "PERMISSION_DENIED",
                     "NATIVE_PERMISSION_DENIED", "ROOM_DENIED", "AI_BUSY", "PARAMETER_INVALID"}
                 reply = bounded_result({"state": "failed" if rejected else "uncertain", "taskRef": recovery_ref,
                     "error": {"code": error.code, "message": error.message},

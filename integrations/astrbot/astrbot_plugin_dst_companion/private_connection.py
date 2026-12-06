@@ -11,13 +11,39 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .configuration import fingerprint
-from .gateway import QueryError, unpack
+from .gateway import QueryError, panel_error, unpack
 
 PRIVATE_NAME = "__dst_private_panel__"
 LEGACY_MOVEMENT = frozenset({
     "workbench.teleport_player", "workbench.relocate_players",
     "workbench.teleport_to_nearest_entity",
 })
+
+
+async def error_text(response, limit=4096):
+    chunks, size = [], 0
+    async for chunk in response.aiter_bytes():
+        chunks.append(chunk)
+        size += len(chunk)
+        if size >= limit:
+            break
+    return b"".join(chunks)[:limit].decode("utf-8", "replace")
+
+
+def rest_failure(status, text):
+    """Keep the panel's own refusal; only a rejected key is a credential problem."""
+    try:
+        failure = json.loads(text).get("error") or {}
+    except (ValueError, AttributeError):
+        failure = {}
+    code, message = str(failure.get("code", "")), str(failure.get("message", ""))
+    if status == 401:
+        return QueryError("PANEL_CREDENTIAL_REJECTED")
+    if code == "AI_REQUEST_FAILED":  # the message carries the actual reason
+        return panel_error(message, "API_FAILED")
+    if re.fullmatch(r"AI_[A-Z][A-Z0-9_]{0,60}", code):
+        return QueryError(code, message=message[:300])
+    return QueryError("PANEL_CREDENTIAL_REJECTED" if status == 403 else "API_FAILED")
 
 
 class PrivatePanel:
@@ -82,11 +108,11 @@ class PrivatePanel:
             json={"jsonrpc": "2.0", "id": request, "method": method, "params": params},
         ) as response:
             if response.status_code != 200:
-                raise QueryError(
-                    "PANEL_CREDENTIAL_REJECTED"
-                    if response.status_code in {401, 403}
-                    else "PANEL_DISCONNECTED"
-                )
+                if response.status_code in {401, 403}:
+                    raise QueryError("PANEL_CREDENTIAL_REJECTED")
+                # The panel refuses admission in plain text (AI_BUSY, AI_DISABLED).
+                # Anything else, such as a proxy error page, is a lost connection.
+                raise panel_error(await error_text(response, 256), "PANEL_DISCONNECTED")
             if "application/json" not in response.headers.get("content-type", ""):
                 raise QueryError("MCP_RESPONSE_INVALID")
             chunks, size = [], 0
@@ -145,7 +171,13 @@ class PrivatePanel:
                     raise QueryError("CAPABILITY_INCOMPATIBLE")
                 self.protocol = max(common)
                 self.full_access = info.get("profile") == "panel-manage"
-                self.features = [v for v in info.get("features", []) if isinstance(v, str)][:32]
+                features = [v for v in info.get("features", []) if isinstance(v, str)][:32]
+                if not self.full_access or info.get("roomIds") or info.get("roomId"):
+                    # The gateway delegates only for an unrestricted panel key.
+                    # Older panels advertised it to every key; negotiating it
+                    # there sends each shortcut read to a route that refuses it.
+                    features = [v for v in features if v != "companion-gateway-v1"]
+                self.features = features
             else:
                 # Older panels have no handshake. Their own API authorization remains final.
                 self.full_access = all(
@@ -257,7 +289,7 @@ class PrivatePanel:
             self.http = httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=4))
         async with self.http.stream("POST", url, headers={**config["headers"], "Idempotency-Key": request_id}, json=body, timeout=timeout) as response:
             if response.status_code != 200:
-                raise QueryError("PANEL_CREDENTIAL_REJECTED" if response.status_code in {401,403} else "API_FAILED")
+                raise rest_failure(response.status_code, await error_text(response))
             chunks, size = [], 0
             async for chunk in response.aiter_bytes():
                 size += len(chunk)

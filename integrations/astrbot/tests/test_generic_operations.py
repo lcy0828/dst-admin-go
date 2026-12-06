@@ -365,6 +365,25 @@ class FrozenGenericAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered["state"], "succeeded")
         await bot.terminate()
 
+    async def test_gateway_write_separates_refusals_from_unclassified_failures(self):
+        # Only a refusal before dispatch may tell the user nothing was changed.
+        for code, state in (("AI_SCOPE_DENIED", "failed"), ("AI_BUSY", "failed"),
+                            ("AI_FAILED", "uncertain"), ("AI_RESULT_UNCERTAIN", "uncertain")):
+            bot, event = self.companion(), self.event()
+            bot.input = lambda _: ("调整合成设置", True, "", None)
+            card = contract("adjustForest", "write")
+
+            async def request(who, mode, code=code, card=card, **kw):
+                if mode == "find":
+                    return {"items": [copy.deepcopy(card)]}
+                raise QueryError(code)
+
+            bot.generic.request = AsyncMock(side_effect=request)
+            reply = json.loads(await bot.tasks.perform(event, "dst_run", capability_id=card["id"]))
+            with self.subTest(code=code):
+                self.assertEqual(reply["state"], state)
+            await bot.terminate()
+
     async def test_generic_player_prompt_continues_without_mention(self):
         bot, event = self.companion(), self.event()
         bot.input = lambda _: ("读取玩家合成数据", True, "", None)

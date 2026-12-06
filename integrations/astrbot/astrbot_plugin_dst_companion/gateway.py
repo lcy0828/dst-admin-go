@@ -25,6 +25,23 @@ class QueryError(RuntimeError):
         super().__init__(code)
 
 
+# The panel returns these before it reserves or dispatches anything, so a write
+# that fails with one of them did not execute.
+PANEL_REJECTIONS = frozenset(
+    {"AI_BUSY", "AI_DENIED", "AI_INVALID", "AI_CONFLICT", "AI_SCOPE_DENIED", "AI_AUTH_INVALID",
+     "PANEL_CREDENTIAL_REJECTED"}
+)
+_PANEL_ERROR = re.compile(r"(AI_[A-Z][A-Z0-9_]{0,60})(?::\s*(.*))?\Z", re.S)
+
+
+def panel_error(text, fallback):
+    """Panel errors are text starting with a stable code: "AI_BUSY", "AI_INVALID: detail"."""
+    match = _PANEL_ERROR.match(text.strip()) if isinstance(text, str) else None
+    if not match:
+        return QueryError(fallback)
+    return QueryError(match[1], message=(match[2] or "")[:300])
+
+
 def api_failure(data, fallback):
     """Preserve typed API errors; legacy text alone cannot define a workflow."""
     if isinstance(data, dict):
@@ -38,7 +55,9 @@ def api_failure(data, fallback):
 
 def unpack(result):
     if getattr(result, "isError", False):
-        raise QueryError("MCP_TOOL_FAILED")
+        texts = [getattr(item, "text", "") for item in getattr(result, "content", None) or []
+                 if getattr(item, "type", None) == "text"]
+        raise panel_error(texts[0] if texts else "", "MCP_TOOL_FAILED")
     value = getattr(result, "structuredContent", None)
     if not isinstance(value, dict):
         try:

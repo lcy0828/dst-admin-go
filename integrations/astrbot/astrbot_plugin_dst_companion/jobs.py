@@ -9,9 +9,34 @@ import uuid
 
 from .formatters import safe
 from .capabilities import validate
-from .gateway import QueryError
+from .gateway import PANEL_REJECTIONS, QueryError
 from .presentation import business
 from .sessions import group_origin
+
+JOURNAL_LIMIT = 256
+FINAL_STATES = frozenset({"terminal", "not_submitted"})
+
+
+def compact(records, now=None):
+    """Free room held by confirmed-final records only.
+
+    An unconfirmed record is never erased to make room: a repeat of its message
+    must keep reading the original request instead of submitting a new one.
+    """
+    now = time.time() if now is None else now
+
+    def final_for(record, seconds):
+        return record.get("state") in FINAL_STATES and now - record.get("createdAt", 0) > seconds
+
+    kept = {k: v for k, v in records.items() if not final_for(v, 7 * 86400)}
+    if len(kept) >= JOURNAL_LIMIT:
+        # Still full: release the oldest results confirmed over an hour ago. A
+        # repeated delivery of the same message arrives long before that.
+        settled = sorted((k for k, v in kept.items() if final_for(v, 3600)),
+                         key=lambda k: kept[k].get("createdAt", 0))
+        for key in settled[: len(kept) - JOURNAL_LIMIT + 1]:
+            del kept[key]
+    return kept
 
 
 def notice_status(data):
@@ -40,11 +65,13 @@ def terminal(data):
 
 
 def not_submitted(record):
+    rejection = record.get("rejection")
+    data = ({"state": "rejected", "message": "面板在执行前拒绝了本次请求（" + safe(rejection) + "），游戏没有被修改。"}
+            if rejection else {"state": "cancelled", "message": "本次请求已被取消或新请求替换，尚未发送。"})
     return {"requestId": record["requestId"], "roomId": record["roomId"],
             "capabilityId": record.get("capabilityId", ""), "status": "rejected",
             "complete": True, "resultKind": "facts", "executionOutcome": "none",
-            "mayHaveExecuted": False,
-            "data": {"state": "cancelled", "message": "本次请求已被取消或新请求替换，尚未发送。"}}
+            "mayHaveExecuted": False, "data": data}
 
 
 class Actions:
@@ -126,7 +153,9 @@ class Actions:
             key = "teleport:" + preview["id"]
             if key in records:
                 return await self.read(actor, records[key], deadline)
-            if len(records)>=256: raise QueryError("ACTION_JOURNAL_FULL")
+            records = compact(records)
+            if len(records) >= JOURNAL_LIMIT:
+                raise QueryError("ACTION_JOURNAL_FULL")
             record={"requestId":key, "roomId":target.room, "previewId":preview["id"], "owner":owner,
                     "state":"prepared", "createdAt":time.time(), "capabilityId":item["id"], "protocol":1,
                     "nativeTools":item["nativeTools"], "connectionId":actor.connection_id}
@@ -176,8 +205,9 @@ class Actions:
             if records[key]["fingerprint"] != fingerprint:
                 raise QueryError("REQUEST_CONFLICT")
             return await self.read(actor, records[key], deadline)
-        if len(records) >= 256:
-            # Stable identities are never erased to make a duplicate executable.
+        records = compact(records)
+        if len(records) >= JOURNAL_LIMIT:
+            # Unconfirmed identities are never erased to make a duplicate executable.
             raise QueryError("ACTION_JOURNAL_FULL")
         record = {
             "requestId": "astrbot-" + uuid.uuid4().hex,
@@ -239,14 +269,8 @@ class Actions:
             if old["fingerprint"] != fingerprint:
                 raise QueryError("REQUEST_CONFLICT")
             return await self.read(actor, old, deadline)
-        records = {
-            k: v
-            for k, v in records.items()
-            if not (
-                v.get("state") == "terminal" and time.time() - v.get("createdAt", 0) > 7 * 86400
-            )
-        }
-        if len(records) >= 256:
+        records = compact(records)
+        if len(records) >= JOURNAL_LIMIT:
             raise QueryError("ACTION_JOURNAL_FULL")
         record = {
             "requestId": "astrbot-" + uuid.uuid4().hex,
@@ -311,11 +335,15 @@ class Actions:
         )
 
     async def failed_submission(self, records, key, record, error):
-        # Only an explicit rejection at the send gate proves this was not sent.
-        # A timeout or cancelled waiter can leave an already transmitted call.
-        unsent = isinstance(error, QueryError) and error.code == "REQUEST_SUPERSEDED"
+        # Only a refusal before dispatch proves this did not execute: the local
+        # send gate, or the panel's own admission/validation rejection. A timeout
+        # or cancelled waiter can leave an already transmitted call.
+        code = error.code if isinstance(error, QueryError) else ""
+        unsent = code == "REQUEST_SUPERSEDED" or code in PANEL_REJECTIONS
         record["state"] = "not_submitted" if unsent else "uncertain"
         if unsent:
+            if code in PANEL_REJECTIONS:
+                record["rejection"] = code
             record["data"] = not_submitted(record)
         records[key] = record
         await self.save(records)
@@ -407,6 +435,14 @@ class Actions:
             data = await self.get_job(actor, record, deadline)
             if data.get("status") in {"pending", "running", "uncertain"}:
                 self.watch(actor, key, record)
+            elif terminal(data) and record.get("state") != "terminal":
+                # A confirmed result ends the unconfirmed state, so the record
+                # can age out instead of holding its journal slot forever.
+                async with self.lock:
+                    current = await self.load()
+                    if key in current:
+                        current[key].update(state="terminal", data=data)
+                        await self.save(current)
             body, footer = business(data, diagnostics=True)
             return body + "\n" + footer
         if not record.get("jobId"):

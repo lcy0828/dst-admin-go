@@ -7,7 +7,7 @@ python -m pip install -r integrations/astrbot/tests/requirements.txt
 python -m unittest discover -s integrations/astrbot/tests -v
 ```
 
-未安装 AstrBot 时，核心逻辑仍可测试，框架适配用例会跳过。完整验收必须确认框架测试实际运行，不能只看最终 `OK`。
+未安装 AstrBot 时，核心逻辑仍可测试（需要 `httpx` 和 `anyio`），框架适配用例会跳过；少数依赖 AstrBot 附带的 `mcp`、`cryptography` 的测试模块此时显示为导入错误而不是跳过。完整验收必须确认框架测试实际运行，不能只看最终 `OK`。
 CI 安装上述固定版本依赖，实际运行框架适配用例。
 
 原始 API 自动发现测试还可通过真实本地 HTTP 服务运行：

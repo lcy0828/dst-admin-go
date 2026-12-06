@@ -308,7 +308,21 @@ class Directory:
             (copy.deepcopy(c) for c in entry.get("items", []) if c["id"] == capability), None
         )
 
+    def forget(self, actor, capability):
+        self.cache.pop(actor.read_projection, None)
+        self.selected.pop((actor.read_projection, capability), None)
+
     async def execute(self, actor, item, room, parameters, deadline, request_id=None):
+        try:
+            return await self._execute(actor, item, room, parameters, deadline, request_id)
+        except QueryError as error:
+            if error.code == "AI_CONFLICT":
+                # The panel's contract moved on. Reload it for the next request
+                # instead of resending this stale revision until the TTL ends.
+                self.forget(actor, item["id"])
+            raise
+
+    async def _execute(self, actor, item, room, parameters, deadline, request_id=None):
         if not permitted(actor, item, parameters) or room not in actor.rooms:
             raise QueryError("PERMISSION_DENIED")
         validate(parameters, item["parameters"])

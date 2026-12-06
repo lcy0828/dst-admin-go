@@ -115,3 +115,79 @@ class PrivateConnectionTests(unittest.IsolatedAsyncioTestCase):
             await panel.refresh()
         self.assertEqual(panel.tools, [])
         await panel.close()
+
+
+def handshake(info, calls=None):
+    async def handler(request):
+        value = json.loads(request.content)
+        if calls is not None:
+            calls.append(value["method"])
+        if value["method"] == "tools/list":
+            result = {"tools": [{"name": "api_getBotProtocol", "inputSchema": {"type": "object"}}]}
+        else:
+            result = {"content": [], "structuredContent": {"status": "succeeded", "data": {"httpStatus": 200, "data": info}}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": value["id"], "result": result})
+
+    return handler
+
+
+class PanelRefusalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gateway_is_negotiated_only_for_an_unrestricted_panel_key(self):
+        base = {"protocolVersions": [1, 2], "capabilityContractVersions": [1],
+                "features": ["task-tools", "companion-gateway-v1"]}
+        for info, negotiated in (
+            ({"profile": "panel-manage"}, True),
+            ({"profile": "panel-manage", "roomIds": None, "roomId": ""}, True),
+            # Older panels advertised the gateway to keys it then refused.
+            ({"profile": "panel-manage", "roomIds": ["room-a"]}, False),
+            ({"profile": "panel-manage", "roomId": "room-a"}, False),
+            ({"profile": "game-manage", "roomIds": ["room-a"]}, False),
+        ):
+            panel = PrivatePanel(config())
+            panel.http = httpx.AsyncClient(transport=httpx.MockTransport(handshake({**base, **info})))
+            await panel.refresh()
+            with self.subTest(info=info):
+                self.assertEqual("companion-gateway-v1" in panel.features, negotiated)
+                self.assertIn("task-tools", panel.features)
+                self.assertEqual(panel.full_access, info["profile"] == "panel-manage")
+            await panel.close()
+
+    async def test_admission_refusals_are_not_reported_as_a_lost_connection(self):
+        for status, body, code in (
+            (429, "AI_BUSY\n", "AI_BUSY"),
+            (503, "AI_DISABLED\n", "AI_DISABLED"),
+            (502, "<html>Bad Gateway</html>", "PANEL_DISCONNECTED"),
+            (401, "AI_AUTH_INVALID\n", "PANEL_CREDENTIAL_REJECTED"),
+        ):
+            async def handler(request, status=status, body=body):
+                return httpx.Response(status, text=body)
+
+            panel = PrivatePanel(config())
+            panel.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            with self.subTest(status=status), self.assertRaises(QueryError) as error:
+                await panel.rpc("tools/call", {"name": "api_listRooms", "arguments": {}}, 5)
+            self.assertEqual(error.exception.code, code)
+            await panel.close()
+
+    async def test_confirmation_route_keeps_the_panel_refusal(self):
+        preview = "0" * 8 + "-0000-4000-8000-" + "0" * 12
+        arguments = {"path": {"roomId": "room-a", "previewId": preview}}
+        for status, payload, code in (
+            (403, {"error": {"code": "AI_REQUEST_FAILED", "message": "AI_DENIED"}}, "AI_DENIED"),
+            (429, {"error": {"code": "AI_REQUEST_FAILED", "message": "AI_BUSY"}}, "AI_BUSY"),
+            (403, {"error": {"code": "AI_SCOPE_DENIED", "message": "此密钥不允许访问该功能或房间"}}, "AI_SCOPE_DENIED"),
+            (401, {"error": {"code": "AI_AUTH_INVALID", "message": "接入密钥无效"}}, "PANEL_CREDENTIAL_REJECTED"),
+            (409, {"error": {"code": "PREVIEW_EXPIRED", "message": "expired"}}, "API_FAILED"),
+            (500, "not json", "API_FAILED"),
+        ):
+            async def handler(request, status=status, payload=payload):
+                if isinstance(payload, str):
+                    return httpx.Response(status, text=payload)
+                return httpx.Response(status, json=payload)
+
+            panel = PrivatePanel(config())
+            panel.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            with self.subTest(status=status, code=code), self.assertRaises(QueryError) as error:
+                await panel.confirmation_request("api_executeRoomTeleport", arguments, 5)
+            self.assertEqual(error.exception.code, code)
+            await panel.close()
