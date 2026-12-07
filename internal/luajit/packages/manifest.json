@@ -1,12 +1,12 @@
 [
   {
-    "file": "dst-admin-luajit2-3.3.2-linux-amd64.zip",
+    "file": "dst-admin-luajit2-3.4.3-linux-amd64.zip",
     "release": {
-      "version": "3.3.2",
-      "revision": "201ea9b-debian12",
-      "sha256": "86d0d29d7652b7df3f89c74d5b5c0ec3269619f3bf3b0ebf7eec7e67177178b9",
-      "size": 45206477,
-      "id": "86d0d29d7652b7df3f89c74d5b5c0ec3269619f3bf3b0ebf7eec7e67177178b9",
+      "version": "3.4.3",
+      "revision": "4aed5dc-debian12",
+      "sha256": "18db56f41410ee7be86cd03e2e175aa6e95c5c795c0052346961ee42500167a5",
+      "size": 53495632,
+      "id": "18db56f41410ee7be86cd03e2e175aa6e95c5c795c0052346961ee42500167a5",
       "os": "linux",
       "arch": "amd64",
       "channel": "compatibility"

@@ -9,9 +9,9 @@
 
 ```bash
 git clone https://github.com/fesily/DontStarveLuaJIT2.git luajit-source
-git -C luajit-source checkout --detach 201ea9bb16ea23e6ead77f733cd1d92c386b2bb8
+git -C luajit-source checkout --detach 4aed5dcc854a71af7f8e5fda778bbc09db410459
 git -C luajit-source submodule update --init luajit vcpkg 3rd/frida-gum-src
-bash deploy/luajit/build.sh ./luajit-source ./dist/dst-admin-luajit2-3.3.2-linux-amd64.zip
+bash deploy/luajit/build.sh ./luajit-source ./dist/dst-admin-luajit2-3.4.3-linux-amd64.zip
 ```
 
 脚本核对源码版本、应用补丁，在 Debian 12 的 amd64 构建环境中编译并运行不依赖
@@ -19,8 +19,8 @@ bash deploy/luajit/build.sh ./luajit-source ./dist/dst-admin-luajit2-3.3.2-linux
 默认 4 个编译任务，可用 `CMAKE_BUILD_PARALLEL_LEVEL` 调整。
 只打包 `Mod/` 的 Linux 资源与许可，不打包 `config/`、令牌或测试存档。
 
-补丁处理 GCC 12 的 fmt 格式化兼容、ELF 内存范围初始化、虚拟 CPU 计时器、
-插件列表的 Lua table 桥接，以及原生 / Lua 两侧对 `-lua_vm_type` 的一致优先级。
+补丁处理 GCC 12 的 fmt 格式化兼容、虚拟 CPU 计时器，以及原生 / Lua 两侧对
+`-lua_vm_type` 的一致优先级。ELF 内存范围初始化和插件列表的 Lua table 桥接已由上游 v3.4.3 采纳。
 Linux 构建排除只实现了 Windows API 的网络模拟 / 延迟补偿插件。
 
 输出 ZIP 和同名 `.manifest.json`。将 ZIP 放入 `internal/luajit/packages/`，
@@ -41,9 +41,9 @@ and Frida builds can make the first run slow. The default concurrency is four;
 override it with `CMAKE_BUILD_PARALLEL_LEVEL`. Configuration, tokens and saves
 are excluded from the package.
 
-The patches cover GCC 12 formatting, ELF memory-range initialization, virtual CPU
-timing, Lua table conversion for plugin discovery, and consistent process VM
-selection across native and Lua configuration. Windows-only network simulation
+The patches cover GCC 12 formatting, virtual CPU timing, and consistent process VM
+selection across native and Lua configuration. Upstream v3.4.3 already includes
+the ELF memory-range initialization and the Lua table conversion for plugin discovery. Windows-only network simulation
 and lag-compensation modules are excluded from the Linux build.
 
 Install the generated ZIP and its manifest into `internal/luajit/packages`, run

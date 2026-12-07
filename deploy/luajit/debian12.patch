@@ -1,8 +1,8 @@
 diff --git a/Mod/modmain.lua b/Mod/modmain.lua
-index 968c630..5007647 100644
+index 6b5cd49..248115d 100644
 --- a/Mod/modmain.lua
 +++ b/Mod/modmain.lua
-@@ -243,6 +243,10 @@ local function main()
+@@ -256,6 +256,10 @@ local function main()
  
  	local function HookGetModConfigData()
  		local old_GetModConfigData = GetModConfigData
@@ -13,7 +13,7 @@ index 968c630..5007647 100644
  		local dynamic_disable_rules = BuildConfigDisableRulesFromModInfo()
  		if dynamic_disable_rules then
  			print("DisableBy rules loaded from configuration_options: " .. tostring(#dynamic_disable_rules))
-@@ -250,6 +254,10 @@ local function main()
+@@ -263,6 +267,10 @@ local function main()
  			print("DisableBy rules not available, skip runtime disable action")
  		end
  		local function get_raw_config(key, get_local_config)
@@ -24,7 +24,7 @@ index 968c630..5007647 100644
  			return old_GetModConfigData(key, get_local_config)
  		end
  
-@@ -416,7 +424,7 @@ local function main()
+@@ -424,7 +432,7 @@ local function main()
  
  	function _M:SwitchVm(noreset)
  		---@type string
@@ -48,10 +48,10 @@ index 99d7064..86c3bb6 100644
 +    list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS "-DTRACY_TIMER_FALLBACK=ON")
 +endif()
 diff --git a/src/DontStarveInjector/CMakeLists.txt b/src/DontStarveInjector/CMakeLists.txt
-index 8664d9c..2d3ba36 100644
+index 1b569bf..9ec6e97 100644
 --- a/src/DontStarveInjector/CMakeLists.txt
 +++ b/src/DontStarveInjector/CMakeLists.txt
-@@ -332,21 +332,22 @@ if (_ds_gum_stage_ok)
+@@ -350,21 +350,22 @@ if (_ds_gum_stage_ok)
      # Cross-platform gum plugins (Linux/macOS often stub until signatures land).
      add_subdirectory(plugins/plugin_network_rpc)
      add_subdirectory(plugins/plugin_network_stats)
@@ -79,7 +79,7 @@ index 8664d9c..2d3ba36 100644
          add_subdirectory(plugins/plugin_render_angle)
          add_subdirectory(plugins/plugin_render_shadow)
 diff --git a/src/DontStarveInjector/DontStarveInjector.cpp b/src/DontStarveInjector/DontStarveInjector.cpp
-index 93320bc..d604c59 100644
+index a3a825a..0c619aa 100644
 --- a/src/DontStarveInjector/DontStarveInjector.cpp
 +++ b/src/DontStarveInjector/DontStarveInjector.cpp
 @@ -1,3 +1,4 @@
@@ -87,14 +87,16 @@ index 93320bc..d604c59 100644
  // DontStarveInjector.cpp : Defines the exported functions for the DLL application.
  //
  
-@@ -155,13 +156,13 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
+@@ -145,7 +146,7 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
  
      ictx->DontStarveInjectorIsClient = isClient;
  #ifdef _WIN32
 -    const auto log_path = std::format("DontStarveInjector_{}.log", isClient ? "client"s : "server"s);
 +    const auto log_path = fmt::format("DontStarveInjector_{}.log", isClient ? "client"s : "server"s);
      auto logger = std::make_shared<spdlog::logger>("", std::make_shared<spdlog::sinks::msvc_sink_st>());
-     logger->sinks().push_back(std::make_shared<spdlog::sinks::basic_file_sink_st>(log_path, true));
+     // Append, do not truncate: the failure a user is reporting survived the process
+     // exit, and the next launch used to erase it before anyone could read it.
+@@ -153,7 +154,7 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
      spdlog::set_default_logger(std::move(logger));
  #endif
  #ifdef __linux__
@@ -104,7 +106,7 @@ index 93320bc..d604c59 100644
  #endif
  #if USE_LISTENER
 diff --git a/src/DontStarveInjector/GameRuntimeApis.cpp b/src/DontStarveInjector/GameRuntimeApis.cpp
-index 69b4a57..0dc2d3a 100644
+index 8f3621c..13e18dd 100644
 --- a/src/DontStarveInjector/GameRuntimeApis.cpp
 +++ b/src/DontStarveInjector/GameRuntimeApis.cpp
 @@ -1,3 +1,4 @@
@@ -112,15 +114,15 @@ index 69b4a57..0dc2d3a 100644
  // L0 residual GAME_API: installer update + mod version + process hygiene.
  // fps.render → plugin_fps_render; network.tick → plugin_network_tick.
  #include "config/InjectorHostConfig.hpp"
-@@ -26,7 +27,7 @@ DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_update(const char *mod_directory, int
-     if (!std::filesystem::exists(installer)) {
+@@ -29,7 +30,7 @@ DONTSTARVEINJECTOR_GAME_API int DS_LUAJIT_update(const char *mod_directory, int
          return 0;
      }
--    std::string cmd = std::format("cmd /C \"{}\" {}", installer.string(), tt == 1 ? "uninstall" : "");
-+    std::string cmd = fmt::format("cmd /C \"{}\" {}", installer.string(), tt == 1 ? "uninstall" : "");
+     // cmd.exe takes ANSI here (CreateProcessA): keep ANSI when it maps.
+-    std::string cmd = std::format("cmd /C \"{}\" {}",
++    std::string cmd = fmt::format("cmd /C \"{}\" {}",
+                                  ds::util::path_to_native_lossy(installer),
+                                  tt == 1 ? "uninstall" : "");
      STARTUPINFO si;
-     ZeroMemory(&si, sizeof(si));
-     si.cb = sizeof(si);
 diff --git a/src/DontStarveInjector/config/sources/EnvOrCmdSource.cpp b/src/DontStarveInjector/config/sources/EnvOrCmdSource.cpp
 index afa6355..934a5d4 100644
 --- a/src/DontStarveInjector/config/sources/EnvOrCmdSource.cpp
@@ -136,7 +138,7 @@ index afa6355..934a5d4 100644
      }
  
 diff --git a/src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContext.cpp b/src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContext.cpp
-index 8dcf5cd..de5f900 100644
+index c22c4bc..d0372b0 100644
 --- a/src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContext.cpp
 +++ b/src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContext.cpp
 @@ -332,11 +332,11 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
@@ -163,7 +165,7 @@ index 8dcf5cd..de5f900 100644
          // replace buffer
          if (!ictx->config.disable_lua_debugger_code_patch) {
 diff --git a/src/DontStarveInjector/plugins/plugin_core_vm/injector/GameLuaModule.cpp b/src/DontStarveInjector/plugins/plugin_core_vm/injector/GameLuaModule.cpp
-index d7400e2..07285c2 100644
+index 76f0395..970f0c9 100644
 --- a/src/DontStarveInjector/plugins/plugin_core_vm/injector/GameLuaModule.cpp
 +++ b/src/DontStarveInjector/plugins/plugin_core_vm/injector/GameLuaModule.cpp
 @@ -1,4 +1,6 @@
@@ -173,18 +175,10 @@ index d7400e2..07285c2 100644
  #include "sdk/steam/Workshop.hpp"
  #include <cstdint>
  #include <string.h>
-@@ -1236,8 +1238,20 @@ char luajit_ds_check_slowtailcall(lua_State *L, const char *chunkname) {
- // listed on Linux aborted the whole chunk on a missing modinfo.lua). This export
- // answers "which package dirs under <plugins>/ carry modinfo.lua" from the same
- // filesystem the native loader scans, so Lua never references an absent package.
--static std::vector<std::string> game_injector_list_plugin_packages(const std::string &plugins_dir) {
--    return ds::plugin::list_plugin_packages(plugins_dir);
-+static auto game_injector_list_plugin_packages(const std::string &plugins_dir) {
-+    // sol binds a bare std::vector as userdata, but the Lua registry needs an
-+    // ordinary table for type checks and ipairs (including the DST sandbox).
-+    return sol::as_table(ds::plugin::list_plugin_packages(plugins_dir));
-+}
-+
+@@ -1235,6 +1237,16 @@ static sol::object game_injector_readfile_abs(sol::this_state ts, const std::str
+     return sol::make_object(L, source);
+ }
+ 
 +// Expose the same highest-priority process selector used by the native cascade.
 +// Lua mod defaults must not switch a CLI-selected VM back to the default VM.
 +static const char *game_injector_process_vm_type() {
@@ -193,10 +187,12 @@ index d7400e2..07285c2 100644
 +        return nullptr;
 +    }
 +    return GameLuaTypeToString(GameLuaTypeFromString(raw)).data();
- }
- 
++}
++
  int luaopen_GameInjector(lua_State* L) {
-@@ -1249,6 +1263,7 @@ int luaopen_GameInjector(lua_State* L) {
+     sol::state_view lua(L);
+     sol::table module = lua.create_table();
+@@ -1244,6 +1256,7 @@ int luaopen_GameInjector(lua_State* L) {
      module.set_function("DS_LUAJIT_Fengxun_Decrypt", &DS_LUAJIT_Fengxun_Decrypt);
      module.set_function("DS_LUAJIT_set_vm_type", &DS_LUAJIT_set_vm_type);
      module.set_function("DS_LUAJIT_get_vm_type_name", &DS_LUAJIT_get_vm_type_name);
@@ -205,7 +201,7 @@ index d7400e2..07285c2 100644
      module.set_function("DS_LUAJIT_get_mod_version", &DS_LUAJIT_get_mod_version);
      module.set_function("DS_LUAJIT_list_plugin_packages", &game_injector_list_plugin_packages);
 diff --git a/src/DontStarveInjector/plugins/plugin_core_vm/signature_load/Progress.cpp b/src/DontStarveInjector/plugins/plugin_core_vm/signature_load/Progress.cpp
-index 1beed9b..454f2ad 100644
+index 5e5f6af..7d62b1d 100644
 --- a/src/DontStarveInjector/plugins/plugin_core_vm/signature_load/Progress.cpp
 +++ b/src/DontStarveInjector/plugins/plugin_core_vm/signature_load/Progress.cpp
 @@ -1,7 +1,7 @@
@@ -217,16 +213,15 @@ index 1beed9b..454f2ad 100644
  #include <atomic>
  #include <string>
  #include <utility>
-@@ -136,7 +136,7 @@ void set_progress(int step, const std::string_view& msg) {
+@@ -153,7 +153,7 @@ void set_progress(int step, const std::string_view& msg) {
          }
      }
      if (!msg.empty()) {
 -        std::string statusText = std::format("{:.1f} % [{}]", progress_ctx.cur / (float)progress_ctx.max_step * 100, msg);
 +        std::string statusText = fmt::format("{:.1f} % [{}]", progress_ctx.cur / (float)progress_ctx.max_step * 100, msg);
          SetWindowText(progress_ctx.hStatusText, statusText.c_str());
-     }
- }
-\ No newline at end of file
+         // Phase work blocks this thread before the next timer tick, so the label must
+         // be painted right here or the window keeps showing "0%" for the whole run.
 diff --git a/src/DontStarveInjector/profiler.cpp b/src/DontStarveInjector/profiler.cpp
 index a4ed57c..1038547 100644
 --- a/src/DontStarveInjector/profiler.cpp
@@ -338,7 +333,7 @@ index 90f85b5..569306b 100644
  #include <memory_resource>
  #include <unordered_map>
 diff --git a/src/DontStarveInjector/util/updater.cpp b/src/DontStarveInjector/util/updater.cpp
-index 70d8d43..36d8545 100644
+index 90d4854..d5a8999 100644
 --- a/src/DontStarveInjector/util/updater.cpp
 +++ b/src/DontStarveInjector/util/updater.cpp
 @@ -1,7 +1,7 @@
@@ -350,7 +345,7 @@ index 70d8d43..36d8545 100644
  #include <charconv>
  #include <Windows.h>
  #include <spdlog/spdlog.h>
-@@ -141,7 +141,7 @@ static void installer(bool setup, bool restart) {
+@@ -144,7 +144,7 @@ static void installer(bool setup, bool restart) {
      }
      //powershell -NoExit -Command Wait-Process 13860; rm winmm.dll;start dontstarve_steam_x64.exe
  #define DEBUG_SHELL !NDEBUG
@@ -359,17 +354,17 @@ index 70d8d43..36d8545 100644
                             #if !NDEBUG
                             " -NoExit"
                             #endif
-@@ -152,7 +152,7 @@ static void installer(bool setup, bool restart) {
+@@ -155,7 +155,7 @@ static void installer(bool setup, bool restart) {
              ,
                             GetCurrentProcessId(), update_cmd);
  #ifndef ENABLE_STEAM_SUPPORT
--    cmd += std::format("start {}", getExePath().filename().string());
-+    cmd += fmt::format("start {}", getExePath().filename().string());
+-    cmd += std::format("start {}", ds::util::path_to_native_lossy(getExePath().filename()));
++    cmd += fmt::format("start {}", ds::util::path_to_native_lossy(getExePath().filename()));
  #endif
      spdlog::info("run shell:{}", cmd);
      if (CreateProcessA(NULL, cmd.data(), NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
 diff --git a/src/DontStarveInjector/util/zipfile.cpp b/src/DontStarveInjector/util/zipfile.cpp
-index c0650af..53a1f96 100644
+index 25061be..e642cc1 100644
 --- a/src/DontStarveInjector/util/zipfile.cpp
 +++ b/src/DontStarveInjector/util/zipfile.cpp
 @@ -3,7 +3,7 @@
@@ -392,39 +387,6 @@ index ca42fe7..7dd8bff 100644
  #include <vector>
  #include "export.hpp"
  
-diff --git a/src/FunctionRelocation/ModuleSections.hpp b/src/FunctionRelocation/ModuleSections.hpp
-index b2c8b06..d5ec670 100644
---- a/src/FunctionRelocation/ModuleSections.hpp
-+++ b/src/FunctionRelocation/ModuleSections.hpp
-@@ -73,20 +73,20 @@ namespace function_relocation {
- 
-     struct ModuleDetials {
-         std::string name;
--        GumMemoryRange range;
-+        GumMemoryRange range{};
-         std::string path;
-     };
-     
-     struct ModuleSections {
-         ModuleDetials details;
--        GumMemoryRange text;
--        GumMemoryRange pdata;
--        GumMemoryRange rodata;
--        GumMemoryRange plt;
--        GumMemoryRange got_plt;
--        GumMemoryRange bss;
-+        GumMemoryRange text{};
-+        GumMemoryRange pdata{};
-+        GumMemoryRange rodata{};
-+        GumMemoryRange plt{};
-+        GumMemoryRange got_plt{};
-+        GumMemoryRange bss{};
- #ifndef _WIN32
--        GumMemoryRange ehframe;
-+        GumMemoryRange ehframe{};
- #endif  
-         std::unordered_map<std::string, GumMemoryRange> sections;
- #define MODULESECTION_IN_RANGE(name) \
 diff --git a/src/FunctionRelocation/ScanCtx.hpp b/src/FunctionRelocation/ScanCtx.hpp
 index 5eb59ee..dee9df8 100644
 --- a/src/FunctionRelocation/ScanCtx.hpp
@@ -451,7 +413,7 @@ index cf75dee..6a85706 100644
  #include "export.hpp"
  
 diff --git a/tests/plugin/plugin_host_lua_spec.lua b/tests/plugin/plugin_host_lua_spec.lua
-index c241ebe..f7e64b1 100644
+index 0e3a6b8..e676ee2 100644
 --- a/tests/plugin/plugin_host_lua_spec.lua
 +++ b/tests/plugin/plugin_host_lua_spec.lua
 @@ -41,6 +41,20 @@ if rawget(_G, "GameInjector") == nil then
@@ -476,7 +438,7 @@ index c241ebe..f7e64b1 100644
  
  local function assert_eq(actual, expected, message)
 diff --git a/tools/Creater/main.cpp b/tools/Creater/main.cpp
-index 563bf30..bf04d8e 100644
+index f788399..c307dff 100644
 --- a/tools/Creater/main.cpp
 +++ b/tools/Creater/main.cpp
 @@ -1,4 +1,4 @@
@@ -484,4 +446,4 @@ index 563bf30..bf04d8e 100644
 +#include <fmt/format.h>
  #include <frida-gum.h>
  #include <spdlog/spdlog.h>
- #include <filesystem>
+ #include <spdlog/sinks/stdout_color_sinks.h>

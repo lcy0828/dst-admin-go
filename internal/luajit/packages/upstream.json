@@ -1,14 +1,14 @@
 [
   {
     "release": {
-      "id": "95aaf931af377b1e5cf2f531ed644a33b2a45eeb236e8abc936d786bea67d120",
-      "version": "3.2.0",
+      "id": "ffcd56105b119d152264def40e3236f778ca9b1b86077b19f56f24b8dfd8cb21",
+      "version": "3.4.3",
       "os": "linux",
       "arch": "amd64",
-      "sha256": "95aaf931af377b1e5cf2f531ed644a33b2a45eeb236e8abc936d786bea67d120",
-      "size": 45402404,
+      "sha256": "ffcd56105b119d152264def40e3236f778ca9b1b86077b19f56f24b8dfd8cb21",
+      "size": 55514667,
       "channel": "upstream",
-      "sourceUrl": "https://github.com/fesily/DontStarveLuaJIT2/releases/download/v3.2.0/linux_Mod.zip"
+      "sourceUrl": "https://github.com/fesily/DontStarveLuaJIT2/releases/download/v3.4.3/linux_Mod.zip"
     }
   }
 ]
