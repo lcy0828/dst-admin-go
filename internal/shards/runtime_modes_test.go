@@ -355,3 +355,25 @@ func TestStartRetryDoesNotReportDifferentRunningModeAsSuccessful(t *testing.T) {
 		t.Fatalf("mismatched running mode was accepted: %+v", results)
 	}
 }
+
+func TestRecoveryModeFallbackRespectsSavedPreference(t *testing.T) {
+	o, control, prefs, _ := modeOperations(t)
+	master, caves := rooms.EncodeID("Master"), rooms.EncodeID("Caves")
+	prefs.values[master] = rooms.RuntimeModePreference{WorldID: master, Mode: shared.RuntimePerformanceModeGame}
+	ctx := WithRecoveryModes(context.Background(), map[string]shared.RuntimePerformanceMode{
+		master: shared.RuntimePerformanceModeLuaJIT,
+		caves:  shared.RuntimePerformanceModeLuaJIT,
+	})
+	_, run, err := o.Plan(ActionStart, rooms.EncodeID("summer_2026"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []jobs.TargetResult
+	if err = run(ctx, func(r jobs.TargetResult) { results = append(results, r) }); err != nil {
+		t.Fatal(err)
+	}
+	requireModeSuccess(t, results)
+	if control.modes["Master"] != shared.RuntimePerformanceModeGame || control.modes["Caves"] != shared.RuntimePerformanceModeLuaJIT {
+		t.Fatalf("expected saved Master and last observed Caves mode: %v", control.modes)
+	}
+}

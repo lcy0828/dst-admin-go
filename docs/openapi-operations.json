@@ -1,5 +1,5 @@
 {
-  "operationsSHA256": "fa82aa8a13b14d7a8263dfa14ee5ff8b2dd3e041dab079eea0f993b3659a5b82",
+  "operationsSHA256": "f3fcf90c94f75ef1518e6dd539ad6c2104200ac840e28e531807aac386b9a336",
   "operations": [
     {
       "operationId": "activateModPublication",
@@ -2261,6 +2261,20 @@
       "risk": "low",
       "runtime": "any",
       "title": "Inspect placement-aware Runtime, Agent, health, and diagnostic state for every shard"
+    },
+    {
+      "operationId": "getRoomRuntimeProtection",
+      "method": "GET",
+      "path": "/rooms/{roomId}/runtime-protection",
+      "transport": "json",
+      "tags": [
+        "room",
+        "runtime"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Get room recovery settings, world recovery status and active alerts"
     },
     {
       "operationId": "getRoomTeleportPreview",
@@ -5334,6 +5348,21 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Configure all-player recording, collection intervals, categories and retention dynamically"
+    },
+    {
+      "operationId": "updateRoomRuntimeProtection",
+      "method": "PUT",
+      "path": "/rooms/{roomId}/runtime-protection",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "room",
+        "runtime"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Replace the three independent room protection switches"
     },
     {
       "operationId": "updateRoomTopology",

@@ -40,11 +40,20 @@ Saved endpoint URLs and headers are never returned in plaintext. Leave them blan
 | Sign-in attempts blocked | Repeated failed sign-ins reach the configured threshold |
 | New management service release | Background or manual checks find a new release; deduplicated per channel, component, node and version |
 | New Agent release | Background checks find an available release for a registered Agent |
+| Runtime issues and recovery | Sustained slowdown, recovery attempts and outcomes, health alerts and their resolution |
 | Custom messages | Manual sends from this page or the custom notification API |
 
 Channels have independent subscriptions and enable switches. **Failures and warnings only** skips successes, reconnects and custom messages. Release alerts and explicit test sends bypass this filter. Empty-room updates that do no work do not send success notifications.
 
-Task notifications include operation kind, status, room/world identity, task ID and error code. Raw command output and arbitrary logs are excluded. Independent game crash detection and player join/leave events are not included.
+Task notifications include operation kind, status, room/world identity, task ID and error code. Raw command output and arbitrary logs are excluded.
+
+## Room protection notifications
+
+Enable the desired checks or recovery options under [Room protection](automation.en.md#room-protection), then select **Runtime issues and recovery** for the channel. Turn off **Failures and warnings only** to receive successful recoveries and alert resolutions. Resource alerts omit machine names. Check the panel for current readings and any first error excerpt.
+
+When the same unexpected exit appears under both room maintenance and runtime alerts, the panel uses one event ID to deduplicate it per channel. Recovery progress and outcomes remain separate notifications.
+
+If the panel cannot record a notification or queue it for delivery, later checks retry in batches. Each room retains up to 128 of its newest pending protection notices. Retry delays increase from 15 seconds to a maximum of 5 minutes. Retries never repeat a game operation. Email and Webhook delivery can still fail. Check **Delivery history** for the result.
 
 ## Custom message templates
 

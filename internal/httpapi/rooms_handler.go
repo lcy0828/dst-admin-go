@@ -9,7 +9,7 @@ import (
 
 	"dont/internal/aicontrol"
 	"dont/internal/jobs"
-	"dont/internal/operationprogress"
+
 	"dont/internal/roomops"
 	"dont/internal/rooms"
 	"dont/internal/runtimeaudit"
@@ -456,7 +456,7 @@ func (h *RoomHandler) action(c *gin.Context) {
 			ctx = shards.WithOperationAudit(ctx, shards.OperationAuditMetadata{
 				JobID: job.ID, RequestID: requestID, Source: string(source),
 			})
-			return h.runActionJob(ctx, job.ID, action, targets, runner, report)
+			return shards.RunActionJob(ctx, h.jobs, job.ID, action, targets, runner, report)
 		}
 	})
 	if err != nil {
@@ -464,57 +464,6 @@ func (h *RoomHandler) action(c *gin.Context) {
 		return
 	}
 	Success(c, http.StatusAccepted, job)
-}
-
-func (h *RoomHandler) runActionJob(ctx context.Context, jobID string, action shards.Action, targets []jobs.TargetSpec, runner jobs.Runner, report func(jobs.TargetResult)) error {
-	ctx = operationprogress.WithReporter(ctx, func(update operationprogress.Update) {
-		progress := roomActionJobProgress(update)
-		if (progress > 0 || len(update.Worlds) > 0 || update.Stage == operationprogress.StageRoomWaiting || update.Stage == operationprogress.StageRoomExecuting) && strings.TrimSpace(update.Message) != "" {
-			_, _ = h.jobs.UpdateProgressDetail(jobID, jobs.ProgressUpdate{
-				Progress: progress, Message: update.Message,
-				Detail:       &jobs.ProgressDetail{Stage: update.Stage, Worlds: update.Worlds},
-				CurrentBytes: update.CurrentBytes, TotalBytes: update.TotalBytes, BytesPerSecond: update.BytesPerSecond,
-			})
-		}
-	})
-	if action != shards.ActionStart && action != shards.ActionRestart {
-		return runner(ctx, report)
-	}
-	return shards.RunWithWorldProgress(ctx, action, targets, runner, report)
-}
-
-func roomActionJobProgress(update operationprogress.Update) int {
-	percent := update.Percent
-	if percent < 0 {
-		percent = 0
-	}
-	if percent > 100 {
-		percent = 100
-	}
-	switch update.Stage {
-	case "world.start", "world.restart":
-		return min(99, percent)
-	case operationprogress.StageStartConfiguration:
-		return 2
-	case operationprogress.StageStartRouting:
-		return 4
-	case operationprogress.StageStartMods:
-		return 5
-	case operationprogress.StageModInspect:
-		return 7
-	case operationprogress.StageModCache:
-		return 10 + percent*45/100
-	case operationprogress.StageModPrepare:
-		return 58
-	case operationprogress.StageModPublish:
-		return 63
-	case operationprogress.StageModComplete:
-		return 68
-	case operationprogress.StageModDone:
-		return 70
-	default:
-		return 0
-	}
 }
 
 func (h *RoomHandler) batchAction(c *gin.Context) {
@@ -571,7 +520,7 @@ func (h *RoomHandler) batchAction(c *gin.Context) {
 			ctx = shards.WithOperationAudit(ctx, shards.OperationAuditMetadata{
 				JobID: job.ID, RequestID: requestID, Source: string(runtimeaudit.SourceAPI),
 			})
-			return h.runActionJob(ctx, job.ID, action, targets, runner, report)
+			return shards.RunActionJob(ctx, h.jobs, job.ID, action, targets, runner, report)
 		}
 	})
 	if err != nil {

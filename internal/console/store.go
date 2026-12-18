@@ -138,7 +138,7 @@ func (s *Store) CompleteDelivery(runID string, delivery Delivery, sendErr error)
 	if result.RowsAffected != 1 {
 		return Run{}, ErrRunNotFound
 	}
-	return s.observeRun(runID)
+	return s.observeRun(runID, false)
 }
 
 func (s *Store) CompleteExecution(runID string, completion ExecutionCompletion) (Run, error) {
@@ -196,7 +196,7 @@ func (s *Store) completeExecution(runID string, completion ExecutionCompletion, 
 	if result.RowsAffected != 1 && !late {
 		return Run{}, ErrRunNotFound
 	}
-	return s.observeRun(runID)
+	return s.observeRun(runID, completion.receiptTimedOut)
 }
 
 func (s *Store) Get(runID string) (Run, error) {
@@ -387,10 +387,12 @@ func runFromRecord(record runRecord) (Run, error) {
 
 // ConfigureObserver is installed at construction; observers cannot alter execution.
 func (s *Store) ConfigureObserver(observer func(Run)) { s.observer = observer }
-func (s *Store) observeRun(id string) (Run, error) {
+func (s *Store) observeRun(id string, timedOut bool) (Run, error) {
 	run, err := s.Get(id)
 	if err == nil && s.observer != nil {
-		s.observer(run)
+		observation := run
+		observation.ReceiptTimedOut = timedOut
+		s.observer(observation)
 	}
 	return run, err
 }

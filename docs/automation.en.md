@@ -4,9 +4,58 @@
 
 Select a room in **Scheduled tasks** and add a task. Game commands support existing command templates, including custom templates, and multiline Lua scripts. Commands run in the selected world. Administrator-created schedules support all command risk levels and retain both task results and console records.
 
+## Room protection
+
+Open **Room settings → Automatic maintenance → Room protection**. All three switches default to off. Changes save automatically for this room only. To receive alerts without automatic starts, enable **Issue alerts** alone.
+
+| Switch | What happens |
+| --- | --- |
+| Restart after a crash | The panel checks again that the affected world has stopped. If Caves crashes while Master is running, only Caves restarts. A pause alone never triggers a restart. A confirmed crash during a pause, such as an out-of-memory termination, still qualifies. |
+| Resume after a reboot | Once the panel confirms a host reboot and unchanged placement, it starts only the worlds that were running before the reboot. This includes automatically paused worlds and world containers that exited cleanly during shutdown. |
+| Issue alerts | Check world status, resources, backups, updates and data collection. An unresponsive world that is still running triggers an alert only. |
+
+For reboot recovery, configure the management service and relevant Agents to start with the host. Upgrade older Agents that cannot report a reboot. Restarting the panel or Agent alone leaves worlds as they are.
+
+### How recovery works
+
+- The panel checks protected rooms roughly every 15 seconds. It makes up to three attempts per world, waiting at least 15 seconds, 1 minute and 3 minutes before the respective attempts. Ten minutes of stable operation or a manual start or stop resets the count.
+- Each world uses its saved startup mode. Without a saved choice, the panel uses the last confirmed mode, such as LuaJIT. If neither is known, it uses Game Lua.
+- Use the panel controls or built-in shutdown command for planned stops. Recovery waits during maintenance and respects planned stops. If a stop clearly failed and the world is still running, protection continues. Disable automatic recovery before stopping a world with external tools or custom scripts to avoid an unintended restart.
+- Lost connections and unknown states never trigger a start. If the panel cannot confirm the result of a start attempt, it stops retrying. Check the task and world status before starting manually.
+
+### Viewing alerts
+
+The overview shows open issues. Recovery progress appears at the bottom right. Open room protection for individual world status and any error excerpt captured near the first failure. While visible, the page refreshes roughly every minute for a protected room, or every 15 seconds during a pending or active recovery. Closing the browser leaves protection running. The panel checks resources, backups, updates and collection records about every five minutes.
+
+| Check | When to expect an alert |
+| --- | --- |
+| Worlds and commands | A sustained abnormal or unreadable world status triggers an alert after about two minutes. An alert also appears when two separate requests sent to the same world time out in succession within five minutes, or when a command times out and an existing follow-up response check also fails. Room protection sends no extra probes and never replays the commands. |
+| Disk and memory | The panel requires two independent low readings at least three minutes apart, with less than 2 GiB of disk space or 384 MiB of memory available. Other hosts remain monitored when one goes offline. A separate backup drive may fall outside the reported volume. |
+| Backups and collection | These checks require at least one active, running world. If the pause state is unknown, a confirmed local player within 20 seconds or an advancing game clock in the same save within two minutes can establish activity. Otherwise the check waits. Repeated room-wide player or world collection failures trigger an alert. |
+| Late backups | The grace period after a scheduled backup is the longer of 15 minutes or the task timeout. Without an enabled schedule, the panel alerts after 24 hours without a verified restorable backup. |
+| Automatic updates | Alerts cover two consecutive failed scheduled game updates or a blocked mod update with automatic checks enabled and two recent failed mod jobs. Retrying a task does not clear the alert. Each issue clears independently. |
+
+Select **Runtime issues and recovery** under **System settings → Notifications**, or subscribe to runtime alerts in AstrBot. Recovery progress and results follow the corresponding recovery switches. External messages exclude error excerpts. See [Room protection notifications](notifications.en.md#room-protection-notifications).
+
+### Updating settings via API or MCP
+
+Panel administrators first read `GET /api/v2/rooms/{roomId}/runtime-protection`, then send `PUT` to the same path. The MCP tools are `api_getRoomRuntimeProtection` and `api_updateRoomRuntimeProtection`.
+
+Include the returned `settingsRevision` and all three booleans. Preserve the switches you are leaving unchanged. If `settingsRevision` was `initial` and all three switches were off, this request body enables only alerts.
+
+```json
+{"settingsRevision":"initial","autoRecover":false,"restoreOnBoot":false,"alerts":true}
+```
+
+Use `initial` only when the read returned that exact value. A `409 PROTECTION_SETTINGS_CHANGED` response means the settings changed elsewhere and your update was rejected. Read again, review all three switches and confirm the intended change before submitting. Never retry the old request automatically.
+
+## Unattended updates
+
 Enable mod and game server updates separately in **Room settings → Automatic maintenance**. Both are opt-in. New schedules check every 15 minutes; adjust the interval or use a custom Cron expression for game updates. The mod policy is shared with **Mod management → Update policy** and defaults to a 60-second empty-room grace period.
 
 When an update is available, the system actively checks every affected room. Online players or unavailable presence information defer maintenance. Rooms sharing an installation are checked together; game installations for split rooms are updated together to keep Master and Caves on compatible builds. Mods download while empty and are rechecked after the grace period before restarting. Game updates create protection backups first, then update and verify startup. Only previously running worlds resume; no update means no restart. An interrupted game release blocks further automatic updates for those installations until you recover it in **Game server management**, preserving the original recovery records.
+
+## Scheduled backups
 
 In **Backups**, select a room to add independent backup schedules, edit their time and time zone, or pause them. Use five-field Cron (minute, hour, day, month, weekday), or six fields with seconds first. For example, `0 4 * * *` runs daily at 04:00; `0 */6 * * *` runs every six hours. **Tasks and history** opens the execution records.
 

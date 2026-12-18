@@ -59,6 +59,8 @@ const (
 )
 
 type RuntimeStatus struct {
+	HostBoot      string
+	PlacementKey  string
 	RuntimeMode   shared.RuntimePerformanceMode
 	State         RuntimeState
 	StartupStage  string
@@ -93,6 +95,14 @@ type CapacityRiskError struct {
 
 func (e *CapacityRiskError) Error() string { return ErrCapacityRisk.Error() }
 func (e *CapacityRiskError) Unwrap() error { return ErrCapacityRisk }
+
+type startCheckKey struct{}
+
+// WithStartCheck fences unattended starts after acquiring the room lease and
+// resolving launch modes. Interactive operations retain their existing path.
+func WithStartCheck(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, startCheckKey{}, check)
+}
 
 type PlanOptions struct {
 	RuntimeMode    shared.RuntimePerformanceMode
@@ -469,6 +479,11 @@ func (o *Operations) planWithOptions(action Action, roomID string, selectedWorld
 		}
 		switch action {
 		case ActionStart:
+			if check, ok := ctx.Value(startCheckKey{}).(func(context.Context) error); ok {
+				if err := check(ctx); err != nil {
+					return err
+				}
+			}
 			startable := make([]rooms.World, 0, len(currentWorlds))
 			for i, world := range currentWorlds {
 				if modePlan[i].Error != nil {
@@ -1367,7 +1382,7 @@ func runtimeStatusFromShared(status shared.ShardRuntimeStatus) RuntimeStatus {
 	if state != RuntimeStopped && state != RuntimeStarting && state != RuntimeRunning && state != RuntimeFailed {
 		state = RuntimeUnknown
 	}
-	return RuntimeStatus{State: state, StartupStage: status.StartupStage, Code: status.Code, Message: status.Message, SessionExists: status.SessionExists, Paused: status.Paused, RuntimeMode: status.RuntimeMode}
+	return RuntimeStatus{HostBoot: status.HostBoot, PlacementKey: status.PlacementKey, State: state, StartupStage: status.StartupStage, Code: status.Code, Message: status.Message, SessionExists: status.SessionExists, Paused: status.Paused, RuntimeMode: status.RuntimeMode}
 }
 
 func operationErrorCode(action Action, err error) string {

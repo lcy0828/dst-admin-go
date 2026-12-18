@@ -34,15 +34,23 @@ type observedRuntime struct {
 	sessionExists bool
 }
 
+// Protection consumes the same status reads as the short post-operation watch.
+// Each revision fences observations made before an operator changed intent.
+type Protection interface {
+	ActiveRooms() map[string]uint64
+	Observe(context.Context, rooms.Room, []rooms.World, map[string]shards.RuntimeStatus, uint64)
+}
+
 type Service struct {
-	observer  func(Event)
-	rooms     RoomCatalog
-	runtime   Runtime
-	store     *Store
-	now       func() time.Time
-	wake      chan struct{}
-	watchMu   sync.Mutex
-	fastUntil time.Time
+	protection Protection
+	observer   func(Event)
+	rooms      RoomCatalog
+	runtime    Runtime
+	store      *Store
+	now        func() time.Time
+	wake       chan struct{}
+	watchMu    sync.Mutex
+	fastUntil  time.Time
 }
 
 const fastPollingWindow = 2 * time.Minute
@@ -85,6 +93,23 @@ func (s *Service) RecordAction(request ActionRequest) error {
 	return nil
 }
 
+// WithdrawExit prevents a rejected shutdown or canceled countdown from
+// masking a real crash in the next ten minutes. Never match by room alone.
+func (s *Service) WithdrawExit(roomID, worldID, jobID, requestID string) {
+	if jobID == "" && requestID == "" {
+		return
+	}
+	db := s.store.db.Table(s.store.table).Where("room_id = ? AND world_id = ? AND expected_exit = ? AND expected_observed = ?", roomID, worldID, true, false)
+	if jobID != "" {
+		db = db.Where("job_id = ?", jobID)
+	} else {
+		db = db.Where("request_id = ?", requestID)
+	}
+	if err := db.UpdateColumn("expected_exit", false).Error; err != nil {
+		log.Printf("[RuntimeAudit] withdraw failed stop: %v", err)
+	}
+}
+
 func (s *Service) List(roomID string, filter ListFilter) (List, error) {
 	if filter.Limit < 1 || filter.Limit > 200 {
 		return List{}, ErrInvalidFilter
@@ -121,6 +146,15 @@ func (s *Service) ObserveOperation(_ context.Context, audit shards.OperationAudi
 	return err
 }
 
+func (s *Service) ConfigureProtection(p Protection) { s.protection = p }
+
+func (s *Service) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Service) Watch(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 5 * time.Second
@@ -149,6 +183,7 @@ func (s *Service) Watch(ctx context.Context, interval time.Duration) {
 		}
 		timerC = timer.C
 	}
+	schedule()
 	for {
 		select {
 		case <-ctx.Done():
@@ -171,10 +206,7 @@ func (s *Service) requestFastPolling() {
 		s.fastUntil = until
 	}
 	s.watchMu.Unlock()
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
+	s.Wake()
 }
 
 func (s *Service) pollDelay(interval time.Duration) time.Duration {
@@ -186,6 +218,9 @@ func (s *Service) pollDelay(interval time.Duration) time.Duration {
 	s.watchMu.Unlock()
 	remaining := fastUntil.Sub(s.now().UTC())
 	if remaining <= 0 {
+		if s.protection != nil && len(s.protection.ActiveRooms()) > 0 {
+			return 15 * time.Second
+		}
 		return 0
 	}
 	if remaining < interval {
@@ -206,10 +241,28 @@ func resetTimer(timer *time.Timer, delay time.Duration) {
 
 func (s *Service) observe(ctx context.Context, previous map[string]observedRuntime, emit bool) map[string]observedRuntime {
 	current := make(map[string]observedRuntime)
-	roomItems, err := s.rooms.List()
-	if err != nil {
-		log.Printf("[RuntimeAudit] list rooms: %v", err)
-		return previous
+	var active map[string]uint64
+	if s.protection != nil {
+		active = s.protection.ActiveRooms()
+	}
+	var roomItems []rooms.Room
+	s.watchMu.Lock()
+	fast := s.now().Before(s.fastUntil)
+	s.watchMu.Unlock()
+	if len(active) > 0 && !fast {
+		for id := range active {
+			room, err := s.rooms.Room(id)
+			if err == nil {
+				roomItems = append(roomItems, room)
+			}
+		}
+	} else {
+		var err error
+		roomItems, err = s.rooms.List()
+		if err != nil {
+			log.Printf("[RuntimeAudit] list rooms: %v", err)
+			return previous
+		}
 	}
 	for _, room := range roomItems {
 		if !room.Managed {
@@ -219,12 +272,29 @@ func (s *Service) observe(ctx context.Context, previous map[string]observedRunti
 		if worldsErr != nil {
 			continue
 		}
+		revision, protected := active[room.ID]
+		var samples map[string]shards.RuntimeStatus
+		if protected {
+			samples = make(map[string]shards.RuntimeStatus, len(worlds))
+		}
 		for _, world := range worlds {
 			if ctx.Err() != nil {
 				return current
 			}
-			status, statusErr := s.status(ctx, room, world)
+			readCtx := ctx
+			cancel := func() {}
+			if protected {
+				readCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+			}
+			status, statusErr := s.status(readCtx, room, world)
+			cancel()
 			if statusErr != nil {
+				continue
+			}
+			if protected {
+				samples[world.ID] = status
+			}
+			if status.State == shards.RuntimeUnknown || status.State == "" {
 				continue
 			}
 			key := room.ID + "\x00" + world.ID
@@ -235,6 +305,9 @@ func (s *Service) observe(ctx context.Context, previous map[string]observedRunti
 				continue
 			}
 			s.recordTransition(room, world, before, next, status)
+		}
+		if protected && ctx.Err() == nil {
+			s.protection.Observe(ctx, room, worlds, samples, revision)
 		}
 	}
 	return current
@@ -266,6 +339,12 @@ func (s *Service) recordTransition(room rooms.Room, world rooms.World, before, c
 			base.OperationID, base.OperationKey = expected.OperationID, expected.OperationKey
 			base.LeaseID, base.FencingToken, base.TopologyRevision = expected.LeaseID, expected.FencingToken, expected.TopologyRevision
 			base.ReasonCode, base.Message = "EXPECTED_EXIT", "分片在停止、重启或清理请求后退出"
+		} else if guard, ok := s.protection.(interface{ MaintenanceStopPending(string, string) bool }); ok && guard.MaintenanceStopPending(room.ID, world.ID) {
+			// A backup or update may call the driver directly without a job
+			// action. Use the same pending intent as the recovery decision.
+			base.Type, base.Action = EventStopped, "stop"
+			base.ExpectedExit, base.ExpectedObserved = true, true
+			base.ReasonCode, base.Message = "EXPECTED_EXIT", "世界因维护操作停止"
 		} else if status.Code == "CONTAINER_EXIT_CLEAN" {
 			base.Type, base.Action, base.Source = EventStopped, "external_shutdown", SourceExternal
 			base.ReasonCode, base.Message = status.Code, status.Message

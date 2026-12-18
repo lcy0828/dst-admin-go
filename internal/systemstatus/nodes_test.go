@@ -204,3 +204,67 @@ func TestNodeResourceRefreshHonorsRequestCancellation(t *testing.T) {
 		t.Fatalf("canceled refresh=%#v err=%v", fresh, err)
 	}
 }
+
+type passiveAgentCatalog struct {
+	nodeAgentCatalog
+	observed []string
+}
+
+func (c *passiveAgentCatalog) CachedSystemInfo(_ context.Context, id string) (agents.Agent, error) {
+	c.observed = append(c.observed, id)
+	return agents.Agent{ID: id, Status: agents.StatusOnline, Metrics: agents.Metrics{MemoryTotal: 4 << 30, MemoryAvailable: 1 << 30}}, nil
+}
+
+func TestObservedResourcesAvoidsFleetSyncAndFallback(t *testing.T) {
+	provider := &countingProvider{now: time.Now}
+	catalog := &passiveAgentCatalog{}
+	service, err := NewNodeResourceService(NewService(provider), catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"", "agent:", "missing"} {
+		if _, err = service.ObservedResources(context.Background(), target); !errors.Is(err, ErrNodeResourceNotFound) {
+			t.Fatalf("unknown target %q: %v", target, err)
+		}
+	}
+	remote, err := service.ObservedResources(context.Background(), "agent:remote")
+	if err != nil || remote.TargetID != "agent:remote" || remote.Memory.AvailableBytes != 1<<30 ||
+		len(catalog.observed) != 1 || catalog.observed[0] != "remote" || catalog.listCalls != 0 || catalog.getCalls != 0 || provider.calls.Load() != 0 {
+		t.Fatalf("unexpected passive lookup: %+v %+v %v", remote, catalog, err)
+	}
+}
+
+func TestObservedResourcesTimeoutKeepsOneBoundedCollector(t *testing.T) {
+	provider := &countingProvider{now: time.Now, started: make(chan struct{}, 1), release: make(chan struct{})}
+	service, err := NewNodeResourceService(NewService(provider), &nodeAgentCatalog{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately block a non-cancelable provider. Every waiter, including
+	// the first, must return before the provider is released.
+	done := make(chan error, 1)
+	go func() {
+		for i := 0; i < 4; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+			_, err := service.ObservedResources(ctx, "local")
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				done <- fmt.Errorf("read %d: %w", i, err)
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err = <-done:
+	case <-time.After(2 * time.Second):
+		err = errors.New("waiter outlived deadline")
+	}
+	close(provider.release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.ObservedResources(context.Background(), "local"); err != nil || provider.calls.Load() != 1 {
+		t.Fatalf("timeouts created extra collectors: %d calls %v", provider.calls.Load(), err)
+	}
+}

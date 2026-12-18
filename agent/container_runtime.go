@@ -220,12 +220,12 @@ func (c *containerShardRuntime) writeLaunchOptions(cluster, shard string, _ shar
 func (c *containerShardRuntime) Stop(ctx context.Context, cluster, shard string) error {
 	key := c.shardKey(cluster, shard)
 	if err := c.dispatcher.Pause(ctx, key); err != nil {
-		return err
+		return shards.StopRejected(err)
 	}
 	instance, err := c.find(ctx, cluster, shard)
 	if err != nil {
 		_ = c.dispatcher.Resume(key)
-		return err
+		return shards.StopRejected(err)
 	}
 	if instance.State != "running" {
 		return nil

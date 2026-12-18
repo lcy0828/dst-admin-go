@@ -1,6 +1,7 @@
 package systemstatus
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
@@ -152,36 +153,57 @@ func (s *Service) Status() Status {
 }
 
 func (s *Service) readStatus(refresh bool) Status {
+	status, _ := s.readStatusContext(context.Background(), refresh)
+	return status
+}
+
+func (s *Service) readStatusContext(ctx context.Context, refresh bool) (Status, error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return Status{}, err
+		}
 		now := s.now()
 		s.statusMu.Lock()
 		if !refresh && s.statusReady && now.Before(s.statusExpiresAt) {
 			status := cloneStatus(s.statusValue)
 			s.statusMu.Unlock()
-			return status
+			return status, nil
 		}
-		if inFlight := s.statusInFlight; inFlight != nil {
-			s.statusMu.Unlock()
-			<-inFlight
+		inFlight := s.statusInFlight
+		owner := inFlight == nil
+		if owner {
+			inFlight = make(chan struct{})
+			s.statusInFlight = inFlight
+		}
+		s.statusMu.Unlock()
+		if owner {
+			if ctx.Done() == nil {
+				return s.collectSharedStatus(inFlight), nil
+			}
+			// OS resource probes can block inside a syscall. Let the caller
+			// leave on timeout but keep exactly one shared collector until it
+			// finishes, including across canceled checks and HTTP requests.
+			go s.collectSharedStatus(inFlight)
+		}
+		select {
+		case <-ctx.Done():
+			return Status{}, ctx.Err()
+		case <-inFlight:
 			refresh = false
-			continue
 		}
-		inFlight := make(chan struct{})
-		s.statusInFlight = inFlight
-		s.statusMu.Unlock()
-
-		status := s.collectStatus()
-		s.statusMu.Lock()
-		s.statusValue = cloneStatus(status)
-		s.statusExpiresAt = s.now().Add(s.statusTTL)
-		s.statusReady = true
-		if s.statusInFlight == inFlight {
-			s.statusInFlight = nil
-			close(inFlight)
-		}
-		s.statusMu.Unlock()
-		return status
 	}
+}
+
+func (s *Service) collectSharedStatus(inFlight chan struct{}) Status {
+	status := s.collectStatus()
+	s.statusMu.Lock()
+	s.statusValue = cloneStatus(status)
+	s.statusExpiresAt = s.now().Add(s.statusTTL)
+	s.statusReady = true
+	s.statusInFlight = nil
+	close(inFlight)
+	s.statusMu.Unlock()
+	return status
 }
 
 func (s *Service) collectStatus() Status {

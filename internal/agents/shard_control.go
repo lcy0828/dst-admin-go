@@ -50,7 +50,7 @@ func (s *Service) ExecuteShard(ctx context.Context, targetID string, request sha
 	if result.Result.ProtocolVersion != shared.ShardOperationProtocolVersion ||
 		result.Result.OperationID != request.OperationID || result.Result.InstallationID != request.InstallationID ||
 		result.Result.Action != request.Action || result.Result.Cluster != request.Cluster || result.Result.Shard != request.Shard {
-		return ShardExecutionResult{}, errors.New("Agent 返回的分片操作结果与请求不一致")
+		return ShardExecutionResult{RemoteID: result.RemoteID}, errors.New("Agent 返回的分片操作结果与请求不一致")
 	}
 	return result, nil
 }

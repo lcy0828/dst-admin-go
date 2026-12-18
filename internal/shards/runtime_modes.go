@@ -12,6 +12,14 @@ import (
 	"dont/shared"
 )
 
+type recoveryModesKey struct{}
+
+// WithRecoveryModes preserves the last confirmed engine of adopted worlds
+// without overriding explicit selections or saved operator preferences.
+func WithRecoveryModes(ctx context.Context, modes map[string]shared.RuntimePerformanceMode) context.Context {
+	return context.WithValue(ctx, recoveryModesKey{}, modes)
+}
+
 type RuntimeModePreferences interface {
 	RuntimeModePreferences(string) (map[string]rooms.RuntimeModePreference, error)
 	RememberRuntimeMode(string, string, shared.RuntimePerformanceMode, string) error
@@ -201,6 +209,10 @@ func (o *Operations) resolveRuntimeModePlan(ctx context.Context, action Action, 
 			value.Mode, value.Source = actual, "running"
 		} else if pref, exists := prefs[world.ID]; exists {
 			value.Mode, value.Source = pref.Mode, "saved"
+		} else if modes, ok := ctx.Value(recoveryModesKey{}).(map[string]shared.RuntimePerformanceMode); ok && action == ActionStart {
+			if mode, valid := confirmedRuntimeMode(modes[world.ID]); valid {
+				value.Mode, value.Source = mode, "saved"
+			}
 		}
 		plan = append(plan, value)
 	}

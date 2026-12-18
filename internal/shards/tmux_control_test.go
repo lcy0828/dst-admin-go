@@ -239,7 +239,7 @@ func TestTmuxControlRefusesAmbiguousLegacyStop(t *testing.T) {
 		stopCalled = true
 		return nil
 	}
-	if err := control.Stop(context.Background(), "room", "Caves"); err == nil || !strings.Contains(err.Error(), "无法唯一对应") {
+	if err := control.Stop(context.Background(), "room", "Caves"); !IsStopRejected(err) || !strings.Contains(err.Error(), "无法唯一对应") {
 		t.Fatalf("stop error=%v", err)
 	}
 	if stopCalled {

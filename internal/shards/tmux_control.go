@@ -238,39 +238,39 @@ func (c *TmuxControl) Stop(ctx context.Context, roomName, worldName string) erro
 	defer c.invalidateRuntimeStatus(roomName, worldName)
 	defer c.invalidateProcessSnapshot()
 	if err := ctx.Err(); err != nil {
-		return err
+		return StopRejected(err)
 	}
 	key := c.shardKey(roomName, worldName)
 	if err := c.dispatcher.Pause(ctx, key); err != nil {
-		return err
+		return StopRejected(err)
 	}
 	server, err := c.server(roomName, worldName)
 	if err != nil {
 		_ = c.dispatcher.Resume(key)
-		return err
+		return StopRejected(err)
 	}
 	stopServer := server
 	managedSession, err := server.SessionExists()
 	if err != nil {
 		_ = c.dispatcher.Resume(key)
-		return err
+		return StopRejected(err)
 	}
 	if !managedSession {
 		legacySessions, probeErr := c.legacySessions(ctx, roomName, worldName)
 		if probeErr != nil {
 			_ = c.dispatcher.Resume(key)
-			return probeErr
+			return StopRejected(probeErr)
 		}
 		if len(legacySessions) > 0 {
 			processes, processErr := c.runtimeProcesses(ctx)
 			if processErr != nil {
 				_ = c.dispatcher.Resume(key)
-				return fmt.Errorf("确认旧版分片进程: %w", processErr)
+				return StopRejected(fmt.Errorf("确认旧版分片进程: %w", processErr))
 			}
 			matches := c.matchingShardProcesses(processes, roomName, worldName)
 			if len(legacySessions) != 1 || len(matches) != 1 {
 				_ = c.dispatcher.Resume(key)
-				return fmt.Errorf("LEGACY_TMUX_SOCKET_CONFLICT: 旧版 tmux 通道无法唯一对应目标分片（会话 %d 个，进程 %d 个）", len(legacySessions), len(matches))
+				return StopRejected(fmt.Errorf("LEGACY_TMUX_SOCKET_CONFLICT: 旧版 tmux 通道无法唯一对应目标分片（会话 %d 个，进程 %d 个）", len(legacySessions), len(matches)))
 			}
 			stopServer = legacySessions[0]
 		}

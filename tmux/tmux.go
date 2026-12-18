@@ -255,7 +255,7 @@ func (s *DSTServer) Stop() error {
 	status, err := s.RuntimeStatus()
 	if err != nil {
 		log.Printf("[TMUX][错误] 检查服务器状态失败: %v", err)
-		return err
+		return &shared.ShardStopRejection{Err: err}
 	}
 	if !status.SessionExists {
 		return nil
@@ -263,10 +263,14 @@ func (s *DSTServer) Stop() error {
 
 	// 向会话发送关闭命令
 	log.Printf("[TMUX] 向会话发送关闭命令 会话名: %s", s.SessionName)
-	err = s.sendCommand("c_shutdown(true)", false)
+	attempted, err := s.sendCommand("c_shutdown(true)", false)
 	if err != nil {
 		log.Printf("[TMUX][错误] 发送关闭命令失败: %v", err)
-		return fmt.Errorf("发送关闭命令失败: %v", err)
+		failure := fmt.Errorf("发送关闭命令失败: %w", err)
+		if !attempted {
+			return &shared.ShardStopRejection{Err: failure}
+		}
+		return failure
 	}
 
 	elapsedTime := time.Since(startTime)
@@ -276,23 +280,25 @@ func (s *DSTServer) Stop() error {
 
 // SendCommand 向服务器发送命令
 func (s *DSTServer) SendCommand(command string) error {
-	return s.sendCommand(command, true)
+	_, err := s.sendCommand(command, true)
+	return err
 }
 
-func (s *DSTServer) sendCommand(command string, requireRunning bool) error {
+// attempted becomes true only once the command reaches the tmux client.
+func (s *DSTServer) sendCommand(command string, requireRunning bool) (attempted bool, err error) {
 	startTime := time.Now()
 	log.Printf("[TMUX] 开始向服务器发送命令 会话名: %s, 命令: %s", s.SessionName, command)
 
 	status, err := s.RuntimeStatus()
 	if err != nil {
 		log.Printf("[TMUX][错误] 检查服务器状态失败: %v", err)
-		return err
+		return false, err
 	}
 	if requireRunning && status.State != RuntimeRunning {
-		return fmt.Errorf("服务器当前状态为 %s，无法执行控制台命令: %s", status.State, status.Message)
+		return false, fmt.Errorf("服务器当前状态为 %s，无法执行控制台命令: %s", status.State, status.Message)
 	}
 	if !status.SessionExists {
-		return fmt.Errorf("没有找到会话: %s", s.SessionName)
+		return false, fmt.Errorf("没有找到会话: %s", s.SessionName)
 	}
 
 	// 获取会话
@@ -302,10 +308,10 @@ func (s *DSTServer) sendCommand(command string, requireRunning bool) error {
 		// 检查错误是否是因为没有tmux会话
 		if strings.Contains(err.Error(), "failed to list sessions") || strings.Contains(err.Error(), "no session") {
 			log.Printf("[TMUX] 没有找到会话: %s", s.SessionName)
-			return fmt.Errorf("没有找到会话: %s", s.SessionName)
+			return false, fmt.Errorf("没有找到会话: %s", s.SessionName)
 		} else {
 			log.Printf("[TMUX][错误] 获取会话失败: %v", err)
-			return fmt.Errorf("获取会话失败: %v", err)
+			return false, fmt.Errorf("获取会话失败: %v", err)
 		}
 	}
 
@@ -314,11 +320,11 @@ func (s *DSTServer) sendCommand(command string, requireRunning bool) error {
 	windows, err := session.ListWindows()
 	if err != nil {
 		log.Printf("[TMUX][错误] 获取窗口列表失败: %v", err)
-		return fmt.Errorf("获取窗口列表失败: %v", err)
+		return false, fmt.Errorf("获取窗口列表失败: %v", err)
 	}
 	if len(windows) == 0 {
 		log.Printf("[TMUX][错误] 会话没有窗口: %s", s.SessionName)
-		return fmt.Errorf("会话没有窗口: %s", s.SessionName)
+		return false, fmt.Errorf("会话没有窗口: %s", s.SessionName)
 	}
 
 	// 获取第一个窗口的第一个面板
@@ -326,11 +332,11 @@ func (s *DSTServer) sendCommand(command string, requireRunning bool) error {
 	panes, err := windows[0].ListPanes()
 	if err != nil {
 		log.Printf("[TMUX][错误] 获取面板列表失败: %v", err)
-		return fmt.Errorf("获取面板列表失败: %v", err)
+		return false, fmt.Errorf("获取面板列表失败: %v", err)
 	}
 	if len(panes) == 0 {
 		log.Printf("[TMUX][错误] 窗口没有面板: %s", s.SessionName)
-		return fmt.Errorf("窗口没有面板: %s", s.SessionName)
+		return false, fmt.Errorf("窗口没有面板: %s", s.SessionName)
 	}
 
 	// 向面板发送命令
@@ -340,12 +346,12 @@ func (s *DSTServer) sendCommand(command string, requireRunning bool) error {
 	output, err := s.tmux.Command(consoleSendArguments(pane, command)...)
 	if err != nil {
 		log.Printf("[TMUX][错误] 发送命令失败: %v, 输出: %s", err, output)
-		return fmt.Errorf("发送命令失败: %v", err)
+		return true, fmt.Errorf("发送命令失败: %v", err)
 	}
 
 	elapsedTime := time.Since(startTime)
 	log.Printf("[TMUX] 已发送命令到服务器: %s, 命令: %s, 耗时: %v", s.SessionName, command, elapsedTime)
-	return nil
+	return true, nil
 }
 
 func consoleSendArguments(pane, command string) []string {

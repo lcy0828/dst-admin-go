@@ -204,6 +204,9 @@ type ShardOperationRequest struct {
 }
 
 type ShardRuntimeStatus struct {
+	HostBoot string `json:"host_boot,omitempty"`
+	// Bound by the controller after routing, never trusted from the wire.
+	PlacementKey  string                 `json:"-"`
 	RuntimeMode   RuntimePerformanceMode `json:"runtime_mode,omitempty"`
 	State         string                 `json:"state"`
 	StartupStage  string                 `json:"startup_stage,omitempty"`
@@ -214,6 +217,9 @@ type ShardRuntimeStatus struct {
 }
 
 type ShardOperationResult struct {
+	// StopRejected proves the stop was rejected before dispatch. Missing on
+	// older Agents, failed deliveries and all uncertain results.
+	StopRejected    bool                   `json:"stop_rejected,omitempty"`
 	ProtocolVersion int                    `json:"protocol_version"`
 	OperationID     string                 `json:"operation_id"`
 	OperationKey    string                 `json:"operation_key"`

@@ -153,7 +153,7 @@ func (t *LegacyTransport) ExecuteShard(ctx context.Context, agentID string, requ
 	}
 	if strings.TrimSpace(command.Output) != "" {
 		if decodeErr := json.Unmarshal([]byte(command.Output), &result.Result); decodeErr != nil {
-			return result, fmt.Errorf("解析 Agent 分片操作结果: %w", decodeErr)
+			return ShardExecutionResult{RemoteID: remoteID}, fmt.Errorf("解析 Agent 分片操作结果: %w", decodeErr)
 		}
 	}
 	if !command.Success || command.Status == "failed" {

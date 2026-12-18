@@ -217,7 +217,7 @@ func (s *Service) invokeAPI(ctx context.Context, p Principal, name string, raw j
 				return Invocation{}, e
 			}
 		}
-		if op.ID == "listRoomPlayers" {
+		if op.StrictArguments {
 			if _, e := strictBotJSONLimit(raw, 64<<10, 8); e != nil {
 				return Invocation{}, e
 			}

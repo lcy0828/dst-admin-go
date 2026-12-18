@@ -24,6 +24,7 @@ type AgentExecutor interface {
 }
 
 type Agent struct {
+	lifecycle   func(string, string, bool) func()
 	maintenance maintenanceBinding
 	executor    AgentExecutor
 }
@@ -339,7 +340,14 @@ func (d *Agent) Status(ctx context.Context, target Target) (shared.ShardRuntimeS
 	return result.Status, err
 }
 
+func (d *Agent) ConfigureLifecycle(observer func(string, string, bool) func()) {
+	d.lifecycle = observer
+}
+
 func (d *Agent) ExecuteShard(ctx context.Context, target Target, operation Operation, action shared.ShardAction, timeout time.Duration) (shared.ShardOperationResult, error) {
+	if action == shared.ShardActionStop && ctx.Err() != nil {
+		return shared.ShardOperationResult{StopRejected: true}, ctx.Err()
+	}
 	if action == shared.ShardActionStart || action == shared.ShardActionRestart {
 		next, release, err := d.maintenance.acquireLifecycle(ctx, target)
 		if err != nil {
@@ -354,8 +362,43 @@ func (d *Agent) ExecuteShard(ctx context.Context, target Target, operation Opera
 		TopologyRevision: target.TopologyRevision, LeaseID: operation.LeaseID, FencingToken: operation.FencingToken, LeaseExpiresAt: operation.LeaseExpiresAt,
 		RuntimeMode: operation.RuntimeMode, LaunchOptions: operation.LaunchOptions,
 	}
+	var rejected func()
+	if d.lifecycle != nil && (action == shared.ShardActionStop || action == shared.ShardActionRestart || action == shared.ShardActionStart) {
+		rejected = d.lifecycle(target.RoomID, target.WorldID, action == shared.ShardActionStop)
+	}
 	result, err := d.executor.ExecuteShard(ctx, target.TargetID, request, timeoutSeconds(timeout))
+	if action == shared.ShardActionStop {
+		result.Result.StopRejected = agentStopRejected(request, result, err)
+		if result.Result.StopRejected && rejected != nil {
+			rejected()
+		}
+	}
 	return result.Result, err
+}
+
+func agentStopRejected(request shared.ShardOperationRequest, execution agents.ShardExecutionResult, err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	result := execution.Result
+	if execution.RemoteID == "" {
+		// A write error or an invalid response can also lose the remote ID.
+		// Only typed failures known to precede transport prove non-delivery.
+		return result == (shared.ShardOperationResult{}) &&
+			(agentPreDispatchError(err) || errors.Is(err, agents.ErrUnavailable) || errors.Is(err, ErrOperationNotDispatched))
+	}
+	// Error receipts bypass the normal success validation in agents.Service.
+	// Older Agents can return their pre-stop "running" sample even after a
+	// timeout or a forced container exit. Only trust a matching explicit refusal.
+	requestMode, requestValid := shared.NormalizeRuntimePerformanceMode(request.RuntimeMode)
+	resultMode, resultValid := shared.NormalizeRuntimePerformanceMode(result.RuntimeMode)
+	return result.StopRejected && result.ProtocolVersion == request.ProtocolVersion &&
+		request.OperationID != "" && result.OperationID == request.OperationID &&
+		request.OperationKey != "" && result.OperationKey == request.OperationKey &&
+		request.FencingToken != 0 && result.FencingToken == request.FencingToken &&
+		result.InstallationID == request.InstallationID && result.Action == request.Action &&
+		result.Cluster == request.Cluster && result.Shard == request.Shard &&
+		requestValid && resultValid && resultMode == requestMode && result.LaunchOptions == request.LaunchOptions
 }
 
 func (d *Agent) SendConsole(ctx context.Context, target Target, operation Operation, console shared.RuntimeConsoleRequest, timeout time.Duration) (shared.RuntimeOperationResult, error) {
@@ -983,15 +1026,19 @@ func markOperationNotDispatched(result agents.RuntimeExecutionResult, err error)
 	if err == nil || result.RemoteID != "" {
 		return err
 	}
-	if errors.Is(err, agents.ErrRuntimeInstallationNotRegistered) ||
+	if agentPreDispatchError(err) {
+		return errors.Join(ErrOperationNotDispatched, err)
+	}
+	return err
+}
+
+func agentPreDispatchError(err error) bool {
+	return errors.Is(err, agents.ErrRuntimeInstallationNotRegistered) ||
 		errors.Is(err, agents.ErrRuntimeNotConfigured) ||
 		errors.Is(err, agents.ErrAgentNotFound) ||
 		errors.Is(err, agents.ErrAgentOffline) ||
 		errors.Is(err, agents.ErrUnsupportedAction) ||
-		errors.Is(err, agents.ErrInvalidInput) {
-		return errors.Join(ErrOperationNotDispatched, err)
-	}
-	return err
+		errors.Is(err, agents.ErrInvalidInput)
 }
 
 func (d *Agent) WriteMigrationImport(ctx context.Context, target Target, operation Operation, descriptor MigrationDescriptor, offset int64, data []byte) (int64, error) {

@@ -73,7 +73,7 @@ func (s *Service) dispatchMCP(ctx context.Context, p Principal, raw json.RawMess
 	if !ok || !op.Callable() {
 		return Invocation{}, ErrDenied
 	}
-	if op.ID == "listRoomPlayers" {
+	if op.StrictArguments {
 		if _, err := strictBotJSONLimit(raw, 64<<10, 8); err != nil {
 			return Invocation{}, err
 		}

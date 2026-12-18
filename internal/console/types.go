@@ -62,6 +62,9 @@ type ReceiptCheck struct {
 }
 
 type Run struct {
+	// Observer-only evidence. Cancellations and failed artifact reads may also
+	// yield an uncertain outcome and must not be counted as receipt timeouts.
+	ReceiptTimedOut     bool                   `json:"-"`
 	Movement            *MovementResult        `json:"movement,omitempty"`
 	Batch               *BatchResult           `json:"batch,omitempty"`
 	SpawnAudit          *SpawnAudit            `json:"spawnAudit,omitempty"`
@@ -111,6 +114,7 @@ type Delivery struct {
 }
 
 type ExecutionCompletion struct {
+	receiptTimedOut  bool
 	Output           *Output
 	Status           RunStatus
 	TransportOutcome string

@@ -59,6 +59,39 @@ func (s *NodeResourceService) Snapshot(targetID string) (NodeResourceSnapshot, e
 	return s.snapshot(targetID, false)
 }
 
+// ObservedResources is for passive checks of a single applied target. An
+// unknown target never falls back to local resources or a fleet enumeration.
+func (s *NodeResourceService) ObservedResources(ctx context.Context, targetID string) (NodeResource, error) {
+	if err := ctx.Err(); err != nil {
+		return NodeResource{}, err
+	}
+	if targetID == "local" {
+		status, err := s.local.readStatusContext(ctx, false)
+		if err != nil {
+			return NodeResource{}, err
+		}
+		return localNodeResource(status), nil
+	}
+	id, ok := strings.CutPrefix(targetID, "agent:")
+	if !ok || id == "" {
+		return NodeResource{}, ErrNodeResourceNotFound
+	}
+	cache, ok := s.agents.(interface {
+		CachedSystemInfo(context.Context, string) (agents.Agent, error)
+	})
+	if !ok {
+		return NodeResource{}, ErrNodeResourceNotFound
+	}
+	agent, err := cache.CachedSystemInfo(ctx, id)
+	if errors.Is(err, agents.ErrAgentNotFound) {
+		return NodeResource{}, ErrNodeResourceNotFound
+	}
+	if err != nil {
+		return NodeResource{}, err
+	}
+	return agentNodeResource(agent), nil
+}
+
 func (s *NodeResourceService) snapshot(targetID string, refreshLocal bool) (NodeResourceSnapshot, error) {
 	targetID = strings.TrimSpace(targetID)
 	result := NodeResourceSnapshot{Items: []NodeResource{}, ObservedAt: s.now().UTC()}

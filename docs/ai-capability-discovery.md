@@ -72,6 +72,7 @@
 | `operationId`、summary、description、参数和响应 | 自动收录、检索、输入输出校验 |
 | `x-dst-access` | 服务端执行策略：profile、access、confirmation、category；通用执行器用 executor 标明工作台/脚本边界 |
 | `x-dst-intent` | 可选中文用途、别名和例句；缺少时仍从原接口生成可搜索信息 |
+| `x-dst-strict-arguments` | 设为 `true` 时，MCP 保留原始参数，拒绝重复字段和多余 JSON 文档，避免默认值覆盖用户未提交的字段。适用于最多 8 层的参数对象。 |
 | Schema 的 `x-dst-reference` | 可选公共引用类型，如 room、world、player；常见 ID 参数名继续兼容 |
 | Schema 的 `x-dst-task-state` | 原任务的状态字段，支持嵌套字段 |
 | Schema 的 `x-dst-task-outcome` | 区分任务全部完成、部分完成和没有完成；部分完成不显示为全部成功 |

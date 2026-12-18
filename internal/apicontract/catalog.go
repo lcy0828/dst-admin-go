@@ -43,6 +43,7 @@ type Response struct {
 	Ref         string           `yaml:"$ref"`
 }
 type Operation struct {
+	StrictArguments  bool                `yaml:"x-dst-strict-arguments" json:"-"`
 	Followups        []ResultLink        `yaml:"x-dst-result-reads" json:"-"`
 	Authorization    ExecutionPolicy     `yaml:"x-dst-access" json:"-"`
 	Intent           *ToolSemantics      `yaml:"x-dst-intent" json:"-"`

@@ -348,7 +348,9 @@ func (r *Router) Status(ctx context.Context, roomID, worldID string) (shared.Sha
 	if err != nil {
 		return shared.ShardRuntimeStatus{}, err
 	}
-	return driver.Status(ctx, target)
+	status, err := driver.Status(ctx, target)
+	status.PlacementKey = target.TargetID + "\x00" + target.InstallationID + "\x00" + target.TopologyRevision
+	return status, err
 }
 
 // ExecutePlacedShard executes a lifecycle action against the currently

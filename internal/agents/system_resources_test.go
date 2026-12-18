@@ -81,3 +81,39 @@ func TestSystemResourceRefreshSharesPendingCollectionAndLetsWaiterCancel(t *test
 		t.Fatalf("failed refresh blocked later attempts: %v", err)
 	}
 }
+
+func TestCachedSystemInfoReadsOnePersistedReportWithoutSync(t *testing.T) {
+	service, store, _, _ := newAgentTestService(t)
+	ctx := context.Background()
+	// The transport already has two nodes, but neither is persisted yet.
+	if _, err := service.CachedSystemInfo(ctx, "agent-primary"); !errors.Is(err, ErrAgentNotFound) {
+		t.Fatalf("passive read synchronized the transport: %v", err)
+	}
+	if _, err := service.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := service.CachedSystemInfo(ctx, "agent-primary")
+	if err != nil || a.ID != "agent-primary" || a.Status != StatusOnline || a.Metrics.ObservedAt == nil || a.Metrics.MemoryTotal == 0 || a.MetricsStale || a.Hostname != "" || a.DisplayName != "" {
+		t.Fatalf("unexpected cached report: %+v %v", a, err)
+	}
+	service.now = func() time.Time { return a.Metrics.ObservedAt.Add(metricsFreshnessWindow + time.Second) }
+	stale, err := service.CachedSystemInfo(ctx, "agent-primary")
+	if err != nil || !stale.MetricsStale || stale.StaleReason != "report_expired" {
+		t.Fatalf("stale metric: %+v %v", stale, err)
+	}
+	offline, err := service.CachedSystemInfo(ctx, "agent-offline")
+	if err != nil || offline.Status != StatusOffline || !offline.MetricsStale {
+		t.Fatalf("offline target: %+v %v", offline, err)
+	}
+	// A busy single-connection SQLite pool must not block the audit worker.
+	conn, err := store.db.DB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	read, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	if _, err = service.CachedSystemInfo(read, "agent-primary"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked read did not time out: %v", err)
+	}
+}

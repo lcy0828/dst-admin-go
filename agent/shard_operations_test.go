@@ -349,7 +349,7 @@ func TestShardOperationPreservesFailedResultAndUnknownPendingState(t *testing.T)
 	if cached, err := agent.shardState.begin(pending, time.Now().UTC()); err != nil || cached != nil {
 		t.Fatalf("begin pending cached=%v err=%v", cached, err)
 	}
-	if _, err := agent.executeShardOperation(string(pending.Action), &pending, 10); !errors.Is(err, errOperationOutcomeUnknown) {
+	if result, err := agent.executeShardOperation(string(pending.Action), &pending, 10); !errors.Is(err, errOperationOutcomeUnknown) || result.StopRejected {
 		t.Fatalf("pending error=%v", err)
 	}
 }
@@ -515,5 +515,30 @@ func TestAgentRecoversPersistedIncompleteConsoleOperationAsHazard(t *testing.T) 
 	}
 	if len(control.recovered) != 1 || control.recovered[0].Cluster != "Cluster_1" || len(agent.consoleHazards) != 0 {
 		t.Fatalf("recovered=%#v remaining=%#v", control.recovered, agent.consoleHazards)
+	}
+}
+
+func TestStopReceiptRequiresEvidenceOfNonDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		rejected bool
+	}{
+		{"rejected before dispatch", shards.StopRejected(errors.New("ambiguous session")), true},
+		{"timeout", context.DeadlineExceeded, false},
+		{"fallback after dispatch", &ContainerStopFallbackError{Forced: true}, false},
+		{"unknown", errors.New("reply lost"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtimeControl := &fakeShardRuntime{status: shards.RuntimeStatus{State: shards.RuntimeRunning, SessionExists: true}, fail: tc.err}
+			agent, _ := newShardOperationAgent(t, runtimeControl)
+			req := shardOperationRequest(shared.ShardActionStop, 1)
+			for i := 0; i < 2; i++ {
+				result, err := agent.executeShardOperation(string(req.Action), &req, 10)
+				if err == nil || result.StopRejected != tc.rejected || result.OperationID != req.OperationID || result.Idempotent != (i == 1) || len(runtimeControl.calls) != 1 {
+					t.Fatalf("stop #%d result=%+v err=%v calls=%v", i, result, err, runtimeControl.calls)
+				}
+			}
+		})
 	}
 }

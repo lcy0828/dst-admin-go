@@ -56,6 +56,7 @@ import (
 	"dont/internal/placementmigration"
 	"dont/internal/playeractivity"
 	playerapi "dont/internal/players"
+	"dont/internal/roomprotection"
 	"dont/internal/roomprovision"
 	"dont/internal/roomreset"
 	"dont/internal/rooms"
@@ -807,7 +808,6 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	if err != nil {
 		return nil, err
 	}
-	runtimeAuditService.ConfigureObserver(notificationService.ObserveRuntime)
 	notificationHandler.ConfigureRooms(func(id string) error { _, err := roomService.Room(id); return err })
 	shardOperations.ConfigureObserver(runtimeAuditService)
 	if backgroundEnabled {
@@ -828,6 +828,21 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		return nil, err
 	}
 	logHandler := httpapi.NewLogHandler(logService)
+	protection, err := roomprotection.New(models.DB(), tablePrefix, roomService, shardOperations, jobService, runtimeAuditService, logService,
+		roomprotection.NewHealthChecker(models.DB(), tablePrefix, nodeResourceService), nil)
+	if err != nil {
+		return nil, fmt.Errorf("initialize room protection: %w", err)
+	}
+	protection.ConfigureDelivery(notificationService.DeliverProtection)
+	runtimeAuditService.ConfigureObserver(func(event runtimeaudit.Event) {
+		protection.Action(event)
+		notificationService.ObserveRuntime(event)
+	})
+	if !deploymentProfile.MemberEnabled {
+		runtimeAuditService.ConfigureProtection(protection)
+		nativeRuntimeDriver.ConfigureLifecycle(protection.DriverLifecycle)
+		agentRuntimeDriver.ConfigureLifecycle(protection.DriverLifecycle)
+	}
 	chatLogStore := chatlogs.NewStore(models.DB(), tablePrefix)
 	if err := chatLogStore.Migrate(); err != nil {
 		return nil, err
@@ -851,7 +866,12 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	if err := commandStore.Migrate(); err != nil {
 		return nil, err
 	}
-	commandStore.ConfigureObserver(notificationService.ObserveCommand)
+	commandStore.ConfigureObserver(func(run consoleapi.Run) {
+		if !deploymentProfile.MemberEnabled {
+			protection.Command(run)
+		}
+		notificationService.ObserveCommand(run)
+	})
 	commandService, err := consoleapi.NewService(roomService, runtimeDriverRouter, commandStore, distributedRuntimeBridge)
 	if err != nil {
 		return nil, err
@@ -1264,7 +1284,9 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 				}
 			}
 		}
-		if c, err := performanceService.Settings(room); err == nil {
+		if !deploymentProfile.MemberEnabled && protection.Enabled(room) {
+			result["alerts"] = "enabled"
+		} else if c, err := performanceService.Settings(room); err == nil {
 			result["alerts"] = "disabled"
 			if c.Enabled {
 				result["alerts"] = "enabled"
@@ -1353,6 +1375,8 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 			}
 		}
 	})
+	roomService.AddManagedRoomLifecycle(nil, protection.ForgetRoom)
+	roomService.AddWorldLifecycle(func(room, world string) { protection.Lifecycle(room, world, false) })
 	saveImportService, err := saveimport.NewServiceWithCoordinator(saveimport.Config{
 		SaveRoot: savePath, ImportRoot: filepath.Join(backupPath, ".imports"), WorkshopRoot: workshopContentPath,
 	}, saveImportStore, roomService, shardControl, backupService, modService, distributedBackupService, localMutationGuard)
@@ -1684,6 +1708,7 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		}))
 		roomHandler.Register(v2)
 		runtimeAuditHandler.Register(v2)
+		httpapi.NewRuntimeProtectionHandler(protection).Register(v2)
 		runtimeHandler.Register(v2)
 		runtimeObservabilityHandler.Register(v2)
 		jobHandler.Register(v2)

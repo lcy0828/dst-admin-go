@@ -41,6 +41,7 @@ type nativeConsoleHealth interface {
 }
 
 type Native struct {
+	lifecycle       func(string, string, bool) func()
 	maintenance     maintenanceBinding
 	artworkServer   string
 	artworkWorkshop string
@@ -316,7 +317,13 @@ func (d *Native) Status(ctx context.Context, target Target) (shared.ShardRuntime
 		return shared.ShardRuntimeStatus{}, err
 	}
 	status, err := d.control.Status(ctx, target.Cluster, target.Shard)
-	return nativeStatus(status), err
+	result := nativeStatus(status)
+	result.HostBoot = shards.HostBoot()
+	return result, err
+}
+
+func (d *Native) ConfigureLifecycle(observer func(string, string, bool) func()) {
+	d.lifecycle = observer
 }
 
 func (d *Native) ExecuteShard(ctx context.Context, target Target, operation Operation, action shared.ShardAction, timeout time.Duration) (shared.ShardOperationResult, error) {
@@ -337,8 +344,16 @@ func (d *Native) ExecuteShard(ctx context.Context, target Target, operation Oper
 	operationContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	status, err := d.control.Status(operationContext, target.Cluster, target.Shard)
+	if action == shared.ShardActionStop && err == nil {
+		err = operationContext.Err()
+	}
+	stopRejected := action == shared.ShardActionStop && err != nil
 	observed := status
 	if err == nil {
+		var rejected func()
+		if d.lifecycle != nil && (action == shared.ShardActionStop || action == shared.ShardActionRestart || action == shared.ShardActionStart) {
+			rejected = d.lifecycle(target.RoomID, target.WorldID, action == shared.ShardActionStop)
+		}
 		switch action {
 		case shared.ShardActionStart:
 			if status.State != shards.RuntimeRunning && status.State != shards.RuntimeStarting {
@@ -350,6 +365,12 @@ func (d *Native) ExecuteShard(ctx context.Context, target Target, operation Oper
 		case shared.ShardActionStop:
 			if status.SessionExists {
 				err = d.control.Stop(operationContext, target.Cluster, target.Shard)
+				// Container fallback and post-send inspection can both return
+				// errors after shutdown. Only the control knows it never sent one.
+				stopRejected = shards.IsStopRejected(err)
+				if stopRejected && rejected != nil {
+					rejected()
+				}
 			}
 			if err == nil {
 				observed, err = waitForNativeShardState(operationContext, d.control, target.Cluster, target.Shard, false)
@@ -383,6 +404,7 @@ func (d *Native) ExecuteShard(ctx context.Context, target Target, operation Oper
 		InstallationID: target.InstallationID, Action: action, Cluster: target.Cluster, Shard: target.Shard,
 		RuntimeMode:   operation.RuntimeMode,
 		LaunchOptions: operation.LaunchOptions,
+		StopRejected:  stopRejected,
 		FencingToken:  operation.FencingToken, Status: nativeStatus(observed), ObservedAt: time.Now().UTC(),
 	}
 	if err != nil {

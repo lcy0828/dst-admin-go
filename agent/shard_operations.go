@@ -305,29 +305,39 @@ func (a *Agent) executeShardOperationContext(ctx context.Context, commandType st
 		request.RuntimeMode = ""
 	}
 	now := a.now().UTC()
+	// Return a request-bound receipt only when we know no stop was sent.
+	// A previous attempt with no recorded outcome remains uncertain.
+	rejected := func(err error) (shared.ShardOperationResult, error) {
+		if request.Action != shared.ShardActionStop {
+			return shared.ShardOperationResult{}, err
+		}
+		result := shardResult(*request, shards.RuntimeStatus{}, "未发送停服请求", now)
+		result.StopRejected = true
+		return result, err
+	}
 	if err := validateShardOperationRequest(commandType, *request, timeout, now); err != nil {
-		return shared.ShardOperationResult{}, err
+		return rejected(err)
 	}
 	installation, exists := a.runtimeInstallation(request.InstallationID)
 	if !exists {
-		return shared.ShardOperationResult{}, errors.New("Agent 未登记该 DST 安装")
+		return rejected(errors.New("Agent 未登记该 DST 安装"))
 	}
 	if err := validateShardOwnership(installation, request.Cluster, request.Shard); err != nil {
-		return shared.ShardOperationResult{}, err
+		return rejected(err)
 	}
 	if err := validateRuntimeModeForInstallation(installation, request.Action, request.RuntimeMode); err != nil {
-		return shared.ShardOperationResult{}, err
+		return rejected(err)
 	}
 	runtimeControl, err := a.runtimeControl(installation)
 	if err != nil {
-		return shared.ShardOperationResult{}, err
+		return rejected(err)
 	}
 	if installation.Driver == "container" && shared.ShardActionMutates(request.Action) {
 		ownershipContext, cancelOwnership := context.WithTimeout(context.Background(), 5*time.Second)
 		err := a.ensureContainerOwnership(ownershipContext, runtimeControl, request.Cluster, request.Shard)
 		cancelOwnership()
 		if err != nil {
-			return shared.ShardOperationResult{}, err
+			return rejected(err)
 		}
 	}
 	operationContext, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
@@ -337,13 +347,16 @@ func (a *Agent) executeShardOperationContext(ctx context.Context, commandType st
 	}
 	operationContext, release, err := roomops.Acquire(operationContext, request.InstallationID+"\x00"+request.Cluster+"\x00"+request.Shard)
 	if err != nil {
-		return shared.ShardOperationResult{}, err
+		return rejected(err)
 	}
 	defer release()
 	if cached, beginErr := a.shardState.begin(*request, now); cached != nil {
 		return *cached, beginErr
 	} else if beginErr != nil {
-		return shared.ShardOperationResult{}, beginErr
+		if errors.Is(beginErr, errOperationOutcomeUnknown) {
+			return shared.ShardOperationResult{}, beginErr
+		}
+		return rejected(beginErr)
 	}
 	var afterLaunch func()
 	if request.Action == shared.ShardActionStart || request.Action == shared.ShardActionRestart {
@@ -547,7 +560,9 @@ func observeShardOperation(ctx context.Context, control shardRuntimeControl, req
 func mutateShard(ctx context.Context, control shardRuntimeControl, request shared.ShardOperationRequest, observedAt time.Time, afterLaunch func()) (shared.ShardOperationResult, error) {
 	status, err := control.Status(ctx, request.Cluster, request.Shard)
 	if err != nil {
-		return shardResult(request, status, "检查分片状态失败", observedAt), err
+		result := shardResult(request, status, "检查分片状态失败", observedAt)
+		result.StopRejected = request.Action == shared.ShardActionStop
+		return result, err
 	}
 	message := ""
 	switch request.Action {
@@ -598,7 +613,9 @@ func mutateShard(ctx context.Context, control shardRuntimeControl, request share
 	if err != nil {
 		message = err.Error()
 	}
-	return shardResult(request, status, message, time.Now().UTC()), err
+	result := shardResult(request, status, message, time.Now().UTC())
+	result.StopRejected = request.Action == shared.ShardActionStop && shards.IsStopRejected(err)
+	return result, err
 }
 
 func startShardWithRuntimeOptions(ctx context.Context, control shardRuntimeControl, cluster, shard string, mode shared.RuntimePerformanceMode, options shared.RuntimeLaunchOptions) error {
@@ -656,7 +673,7 @@ func shardResult(request shared.ShardOperationRequest, status shards.RuntimeStat
 		ProtocolVersion: shared.ShardOperationProtocolVersion, OperationID: request.OperationID,
 		OperationKey: request.OperationKey, InstallationID: request.InstallationID, Action: request.Action,
 		Cluster: request.Cluster, Shard: request.Shard, RuntimeMode: request.RuntimeMode, LaunchOptions: request.LaunchOptions, FencingToken: request.FencingToken,
-		Status:  shared.ShardRuntimeStatus{State: string(status.State), StartupStage: status.StartupStage, Code: status.Code, Message: status.Message, SessionExists: status.SessionExists, Paused: status.Paused, RuntimeMode: status.RuntimeMode},
+		Status:  shared.ShardRuntimeStatus{HostBoot: shards.HostBoot(), State: string(status.State), StartupStage: status.StartupStage, Code: status.Code, Message: status.Message, SessionExists: status.SessionExists, Paused: status.Paused, RuntimeMode: status.RuntimeMode},
 		Message: message, ObservedAt: observedAt.UTC(),
 	}
 }
