@@ -87,9 +87,6 @@ async def accept_page(engine, room_id, page, *, platform=False, kinds=None):
                 key = event.get("id")
                 if not isinstance(key, str) or not key or len(key) > 512:
                     raise MCPReadError("Invalid event identity")
-                if key in seen:
-                    continue
-                seen.append(key)
                 if platform:
                     if event.get("kind") not in {"software.available", "agent.software.available", "software.result"} or event.get("roomId"):
                         continue
@@ -117,6 +114,11 @@ async def accept_page(engine, room_id, page, *, platform=False, kinds=None):
                     # Old gameplay facts and old alerts remain queryable in the
                     # panel. They are not broadcast as current game events.
                     continue
+                # A single exit can be published as both maintenance and an alert.
+                # Shared feeds include categories that this group did not request.
+                if key in seen:
+                    continue
+                seen.append(key)
                 if age > 600:
                     historical.setdefault(category, []).append((key, title, body, status))
                     continue

@@ -96,6 +96,22 @@ class EventNoticeTests(unittest.IsolatedAsyncioTestCase):
         await accept_page(e,"example",page([fact()]))
         self.assertEqual(len(e.state["outbox"]),1)
 
+    async def test_same_exit_shared_feed_respects_each_groups_categories_across_pages(self):
+        event = fact("runtime:42", status="unexpected_exit")
+        alert = fact("runtime:42", category="alerts", status="failed")
+        for first, second in ((event, alert), (alert, event)):
+            for maintenance, alerts in ((True, True), (True, False), (False, True)):
+                with self.subTest(first=first["kind"], maintenance=maintenance, alerts=alerts):
+                    e = self.engine(maintenance=maintenance, alerts=alerts)
+                    await accept_page(e, "example", page([first], "one"))
+                    e.state = copy.deepcopy(self.saved[-1])
+                    await accept_page(e, "example", page([second], "two"))
+                    self.assertEqual(len(e.state["outbox"]), 1)
+                    delivered = e.state["outbox"][0]["related"]["kind"]
+                    self.assertTrue(e.options[delivered])
+                    await accept_page(e, "example", page([dict(first, id="runtime:43"), dict(second, id="runtime:43")]))
+                    self.assertEqual(len(e.state["outbox"]), 2)
+
     async def test_persistence_failure_rolls_back_cursor_and_outbox(self):
         e=self.engine(maintenance=True);before=copy.deepcopy(e.state);e.save=AsyncMock(side_effect=OSError())
         with self.assertRaises(OSError): await accept_page(e,"example",page([fact()]))
