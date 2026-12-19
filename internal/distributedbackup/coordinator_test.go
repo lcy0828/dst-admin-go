@@ -427,6 +427,8 @@ func writeShardFixture(t *testing.T, root, shard, worldData string) {
 
 func TestColdConsistentBackupAndCoordinatedRestoreAcrossTargets(t *testing.T) {
 	fixture := newDistributedBackupFixture(t)
+	var copied []string
+	fixture.coordinator.ConfigureVerifiedCopy(func(v Set) { copied = append(copied, v.ID) })
 	mutations := &backupMutationObserver{}
 	if err := fixture.coordinator.ConfigureMutationObserver(mutations); err != nil {
 		t.Fatal(err)
@@ -454,6 +456,10 @@ func TestColdConsistentBackupAndCoordinatedRestoreAcrossTargets(t *testing.T) {
 	result, err := fixture.coordinator.Restore(context.Background(), created.ID, "测试房间", "job-restore")
 	if err != nil {
 		t.Fatal(err)
+	}
+	coverage, e := fixture.store.Coverage("room")
+	if e != nil || coverage.VerifiedAt == nil || coverage.RestoredAt == nil || coverage.StartedAt == nil || len(copied) != 1 || copied[0] != created.ID {
+		t.Fatalf("coverage=%+v copies=%v err=%v", coverage, copied, e)
 	}
 	if result.ProtectionSetID == "" || len(result.Warnings) != 0 {
 		t.Fatalf("restore=%#v", result)

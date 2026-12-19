@@ -103,7 +103,7 @@ func (c *Coordinator) recoverOperation(ctx context.Context, operation Operation)
 		}
 		if (operation.Phase == "completed" || operation.Phase == "resuming") && value.Status == StatusVerified {
 			if value.Mode != ModeHot {
-				if err := c.restartWorlds(ctx, current, operation.OriginalRunningWorlds, operation, &lease); err != nil {
+				if err := c.restartWorlds(ctx, current, operation.OriginalRunningWorlds, &operation, &lease); err != nil {
 					return c.markRecoveryRequired(&operation, err)
 				}
 			}
@@ -120,7 +120,7 @@ func (c *Coordinator) recoverOperation(ctx context.Context, operation Operation)
 			cleanup = errors.Join(cleanup, runtime.driver.ReleaseBackup(ctx, runtime.target, c.runtimeOperation(lease, operation.ID, "recover-release", index, 0), part.ID))
 		}
 		if value.Mode != ModeHot {
-			cleanup = errors.Join(cleanup, c.restartWorlds(ctx, current, operation.OriginalRunningWorlds, operation, &lease))
+			cleanup = errors.Join(cleanup, c.restartWorlds(ctx, current, operation.OriginalRunningWorlds, &operation, &lease))
 		}
 		// Recovery also runs after a known backup failure with an unconfirmed
 		// release. Finishing that cleanup must not erase the original diagnosis.
@@ -148,7 +148,7 @@ func (c *Coordinator) recoverOperation(ctx context.Context, operation Operation)
 		return c.markRecoveryRequired(&operation, errors.New("unknown backup operation kind"))
 	}
 	if operation.Phase == "rollback_completed" {
-		if err := c.restartWorlds(ctx, current, operation.OriginalRunningWorlds, operation, &lease); err != nil {
+		if err := c.restartWorlds(ctx, current, operation.OriginalRunningWorlds, &operation, &lease); err != nil {
 			return c.markRecoveryRequired(&operation, err)
 		}
 		return c.saveOperationPhase(&operation, "recovered", OperationRolledBack, operation.Failure)
@@ -167,7 +167,7 @@ func (c *Coordinator) recoverOperation(ctx context.Context, operation Operation)
 			_, stepErr := plan.driver.CompleteRestore(ctx, plan.target, c.runtimeOperation(lease, operation.ID, "recover-complete", index, 0), plan.restoreID)
 			cleanup = errors.Join(cleanup, stepErr)
 		}
-		cleanup = errors.Join(cleanup, c.restartWorlds(ctx, current, operation.OriginalRunningWorlds, operation, &lease))
+		cleanup = errors.Join(cleanup, c.restartWorlds(ctx, current, operation.OriginalRunningWorlds, &operation, &lease))
 		if cleanup != nil {
 			return c.markRecoveryRequired(&operation, cleanup)
 		}

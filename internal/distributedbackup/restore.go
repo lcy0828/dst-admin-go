@@ -4,12 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -179,27 +177,8 @@ func (c *Coordinator) verifySet(ctx context.Context, value Set, current []runtim
 		value.TopologyRevision != revision || len(value.ManifestSHA256) != 64 || len(value.SharedSHA256) != 64 {
 		return ErrIncomplete
 	}
-	manifestPath := filepath.Join(c.root, "sets", value.ID, "manifest.json")
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return errors.Join(ErrIntegrity, err)
-	}
-	var manifest struct {
-		SHA256 string `json:"sha256"`
-		Set    Set    `json:"set"`
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil || !strings.EqualFold(manifest.SHA256, value.ManifestSHA256) {
-		return ErrIntegrity
-	}
-	manifest.Set.ManifestSHA256 = ""
-	sort.Slice(manifest.Set.Parts, func(i, j int) bool { return manifest.Set.Parts[i].WorldID < manifest.Set.Parts[j].WorldID })
-	canonical, err := json.MarshalIndent(manifest.Set, "", "  ")
-	if err != nil {
-		return ErrIntegrity
-	}
-	sum := sha256.Sum256(canonical)
-	if !strings.EqualFold(hex.EncodeToString(sum[:]), value.ManifestSHA256) {
-		return ErrIntegrity
+	if err := c.verifyInventory(value); err != nil {
+		return err
 	}
 	byWorld := make(map[string]runtimePart, len(current))
 	for _, item := range current {

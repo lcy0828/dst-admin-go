@@ -252,3 +252,59 @@ func TestRetentionCancellationDuringFinalDeletionFinishesCommitAndReportsCancell
 		t.Fatal(err)
 	}
 }
+
+func TestExportRequiresAllManifestWorlds(t *testing.T) {
+	for _, damage := range []string{"missing-row", "changed-world", "manifest"} {
+		t.Run(damage, func(t *testing.T) {
+			fixture := newDistributedBackupFixture(t)
+			s := fixture.store
+			value := createLifecycleSet(t, fixture, "manual")
+			var err error
+			switch damage {
+			case "missing-row":
+				err = s.db.Table(s.partTable).Where("id = ?", value.Parts[0].ID).Delete(&partRecord{}).Error
+			case "changed-world":
+				err = s.db.Table(s.partTable).Where("id = ?", value.Parts[0].ID).Update("shard", "OtherWorld").Error
+			case "manifest":
+				err = os.WriteFile(filepath.Join(fixture.coordinator.root, "sets", value.ID, "manifest.json"), []byte("{}"), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, _, err := fixture.coordinator.Export(t.Context(), value.ID)
+			if file != nil {
+				file.Close()
+			}
+			if !errors.Is(err, ErrIntegrity) {
+				t.Fatalf("inconsistent backup exported: %v", err)
+			}
+		})
+	}
+}
+
+func TestPruneSkipsQueuedCopyAndContinues(t *testing.T) {
+	f := newDistributedBackupFixture(t)
+	oldest := createLifecycleSet(t, f, "snapshot")
+	middle := createLifecycleSet(t, f, "snapshot")
+	createLifecycleSet(t, f, "snapshot")
+	protect := true
+	f.coordinator.ConfigureDeletionGuard(func(v Set) error {
+		if protect && v.ID == oldest.ID {
+			return ErrInUse
+		}
+		return nil
+	})
+	if _, _, err := f.coordinator.PruneSnapshots(t.Context(), "room", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.GetSet(oldest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.GetSet(middle.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unrelated set not pruned: %v", err)
+	}
+	protect = false
+	if _, count, err := f.coordinator.PruneSnapshots(t.Context(), "room", 1); err != nil || count != 1 {
+		t.Fatalf("next run count=%d err=%v", count, err)
+	}
+}

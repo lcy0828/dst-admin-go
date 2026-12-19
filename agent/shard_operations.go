@@ -75,6 +75,7 @@ type rememberedShardOperation struct {
 }
 
 type shardRoomState struct {
+	VaultUpload       *vaultUpload                          `json:"vault_upload,omitempty"`
 	FencingToken      uint64                                `json:"fencing_token"`
 	LeaseID           string                                `json:"lease_id"`
 	Operations        map[string]rememberedShardOperation   `json:"operations"`

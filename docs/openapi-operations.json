@@ -1,5 +1,5 @@
 {
-  "operationsSHA256": "f3fcf90c94f75ef1518e6dd539ad6c2104200ac840e28e531807aac386b9a336",
+  "operationsSHA256": "58ebe365db60c20373b0d26488a533055b09a68e411b181a2b6e24418d64346e",
   "operations": [
     {
       "operationId": "activateModPublication",
@@ -672,6 +672,19 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Create a verified cold-consistent or hot-consistent backup set for every Shard"
+    },
+    {
+      "operationId": "createMachineBackup",
+      "method": "POST",
+      "path": "/backup-vault/actions/snapshot",
+      "transport": "json",
+      "tags": [
+        "backup"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Queue an encrypted controller recovery package at the configured destination"
     },
     {
       "operationId": "createNotificationChannel",
@@ -1544,6 +1557,19 @@
       "title": "Read one backup record"
     },
     {
+      "operationId": "getBackupVault",
+      "method": "GET",
+      "path": "/backup-vault",
+      "transport": "identity",
+      "tags": [
+        "backup"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Get the backup destination and latest 100 copy receipts without secrets"
+    },
+    {
       "operationId": "getBotCapabilityResult",
       "method": "GET",
       "path": "/rooms/{roomId}/bot/requests/{requestId}",
@@ -1958,6 +1984,20 @@
       "risk": "low",
       "runtime": "any",
       "title": "Read admin, block, and whitelist files as one revisioned resource"
+    },
+    {
+      "operationId": "getRoomBackupCoverage",
+      "method": "GET",
+      "path": "/rooms/{roomId}/backup-coverage",
+      "transport": "json",
+      "tags": [
+        "backup",
+        "room"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Get the most recent room backup, copy and restore evidence"
     },
     {
       "operationId": "getRoomBackupPolicy",
@@ -2620,6 +2660,33 @@
       "title": "Import validated automation groups and task definitions"
     },
     {
+      "operationId": "importBackupSetAsNewRoom",
+      "method": "POST",
+      "path": "/backup-sets/{backupSetId}/actions/import",
+      "transport": "json",
+      "tags": [
+        "backup"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Stage a verified backup for new-room import only and queue analysis"
+    },
+    {
+      "operationId": "importBackupVaultCopy",
+      "method": "POST",
+      "path": "/backup-vault/actions/import",
+      "contentType": "application/json",
+      "transport": "identity",
+      "tags": [
+        "backup"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Decrypt a room copy into the save import wizard and queue analysis"
+    },
+    {
       "operationId": "inspectLuaJITInstallation",
       "method": "GET",
       "path": "/runtime-targets/luajit/status",
@@ -3111,6 +3178,19 @@
       "risk": "low",
       "runtime": "any",
       "title": "List notification delivery attempts and their outcomes"
+    },
+    {
+      "operationId": "listRecoverableRoomArchives",
+      "method": "GET",
+      "path": "/backup-vault/room-archives",
+      "transport": "identity",
+      "tags": [
+        "backup"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "List the newest restorable backup set per room including rooms absent on this machine"
     },
     {
       "operationId": "listRoomBackupSchedules",
@@ -4295,6 +4375,19 @@
       "title": "Restore archived announcements and verify message dates in a cancellable job"
     },
     {
+      "operationId": "replicateDistributedBackupSet",
+      "method": "POST",
+      "path": "/backup-sets/{backupSetId}/actions/replicate",
+      "transport": "json",
+      "tags": [
+        "backup"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Copy a verified room archive to the configured backup destination"
+    },
+    {
       "operationId": "resetRoomPlayerCharacter",
       "method": "POST",
       "path": "/rooms/{roomId}/players/{playerId}/actions/change-character",
@@ -5163,6 +5256,20 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Update an existing scheduled automation task"
+    },
+    {
+      "operationId": "updateBackupVault",
+      "method": "PUT",
+      "path": "/backup-vault",
+      "contentType": "application/json",
+      "transport": "identity",
+      "tags": [
+        "backup"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Configure encrypted copies with optimistic revision checking"
     },
     {
       "operationId": "updateCommand",

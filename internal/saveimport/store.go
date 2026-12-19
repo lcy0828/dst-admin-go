@@ -10,6 +10,7 @@ import (
 )
 
 type importRecord struct {
+	NewRoomOnly      bool      `gorm:"not null;default:false"`
 	ID               string    `gorm:"primary_key;type:char(36)"`
 	Name             string    `gorm:"type:varchar(128);not null"`
 	SourceName       string    `gorm:"type:varchar(255);not null"`
@@ -295,7 +296,8 @@ func (s *Store) Delete(id string) error {
 
 func sessionFromRecord(record importRecord) (Session, error) {
 	value := Session{
-		ID: record.ID, Name: record.Name, SourceName: record.SourceName, Status: Status(record.Status),
+		NewRoomOnly: record.NewRoomOnly,
+		ID:          record.ID, Name: record.Name, SourceName: record.SourceName, Status: Status(record.Status),
 		Size: record.Size, SHA256: record.SHA256, ErrorCode: record.ErrorCode, ErrorMessage: record.ErrorMessage,
 		CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, AppliedAt: record.AppliedAt,
 	}

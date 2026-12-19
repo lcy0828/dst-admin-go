@@ -85,6 +85,7 @@ type partRecord struct {
 }
 
 type operationRecord struct {
+	StartedAt             *time.Time
 	OriginalRuntimeModes  string    `gorm:"type:text"`
 	ID                    string    `gorm:"primary_key;type:char(36)"`
 	SetID                 string    `gorm:"type:char(36);index"`
@@ -274,7 +275,7 @@ func (s *Store) SaveOperation(value Operation) (Operation, error) {
 		"set_id": record.SetID, "protection_set_id": record.ProtectionSetID, "phase": record.Phase, "status": record.Status,
 		"topology_revision": record.TopologyRevision, "lease_id": record.LeaseID, "fencing_token": record.FencingToken,
 		"original_running_worlds": record.OriginalRunningWorlds, "failure": record.Failure, "updated_at": record.UpdatedAt,
-		"original_runtime_modes": record.OriginalRuntimeModes,
+		"original_runtime_modes": record.OriginalRuntimeModes, "started_at": record.StartedAt,
 	}
 	result := s.db.Table(s.operationTable).Where("id = ?", value.ID).Updates(updates)
 	if result.Error != nil {
@@ -408,8 +409,8 @@ func operationRecordFrom(value Operation) (operationRecord, error) {
 		return operationRecord{}, err
 	}
 	return operationRecord{
-		OriginalRuntimeModes: string(modes),
-		ID:                   value.ID, SetID: value.SetID, ProtectionSetID: value.ProtectionSetID, RoomID: value.RoomID, Kind: value.Kind,
+		StartedAt: value.StartedAt, OriginalRuntimeModes: string(modes),
+		ID: value.ID, SetID: value.SetID, ProtectionSetID: value.ProtectionSetID, RoomID: value.RoomID, Kind: value.Kind,
 		Phase: value.Phase, Status: string(value.Status), TopologyRevision: value.TopologyRevision, LeaseID: value.LeaseID,
 		FencingToken: value.FencingToken, OriginalRunningWorlds: string(running), Failure: value.Failure,
 		CreatedAt: value.CreatedAt.UTC(), UpdatedAt: value.UpdatedAt.UTC(),
@@ -431,8 +432,8 @@ func operationFromRecord(record operationRecord) (Operation, error) {
 		running = []string{}
 	}
 	return Operation{
-		OriginalRuntimeModes: modes,
-		ID:                   record.ID, SetID: record.SetID, ProtectionSetID: record.ProtectionSetID, RoomID: record.RoomID,
+		StartedAt: record.StartedAt, OriginalRuntimeModes: modes,
+		ID: record.ID, SetID: record.SetID, ProtectionSetID: record.ProtectionSetID, RoomID: record.RoomID,
 		Kind: record.Kind, Phase: record.Phase, Status: OperationStatus(record.Status), TopologyRevision: record.TopologyRevision,
 		LeaseID: record.LeaseID, FencingToken: record.FencingToken, OriginalRunningWorlds: running,
 		Failure: record.Failure, CreatedAt: record.CreatedAt.UTC(), UpdatedAt: record.UpdatedAt.UTC(),

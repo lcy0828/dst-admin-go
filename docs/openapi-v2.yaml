@@ -2521,6 +2521,200 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/UnprocessableEntity" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /rooms/{roomId}/backup-coverage:
+    parameters: [{ $ref: "#/components/parameters/RoomID" }]
+    get:
+      tags: [Backups]
+      operationId: getRoomBackupCoverage
+      summary: Get the most recent room backup, copy and restore evidence
+      x-dst-access: { profile: panel-manage, category: status, access: read }
+      x-dst-strict-arguments: true
+      x-dst-intent:
+        purpose: "查看这个房间最近的本地存档校验、加密副本回读、恢复成功和恢复后启动验证时间。缺少记录表示未确认，文件校验通过不能证明游戏已经启动。"
+        actions: [查看存档保护, 查看最近一次恢复验证, 检查异地复制状态]
+        queries: [我的房间有异地备份吗, 存档上次真的恢复并启动过吗, 最近一次复制到其他机器是什么时候]
+        terms: [异地备份, 存档保护, 备份恢复验证, 启动验证]
+      x-dst-tool: { destructive: false, readOnly: true, risk: low, runtime: any }
+      responses:
+        "200":
+          description: Get the most recent room backup, copy and restore evidence
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupCoverageEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /backup-vault:
+    get:
+      tags: [Backups]
+      operationId: getBackupVault
+      summary: Get the backup destination and latest 100 copy receipts without secrets
+      x-dst-access: { profile: panel-manage, category: status, access: read }
+      x-dst-strict-arguments: true
+      x-dst-transport: identity
+      description: Requires a signed-in administrator session. Not available to API keys, AI tools or delegated bots.
+      responses:
+        "200":
+          description: Get the backup destination and latest 100 copy receipts without secrets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupVaultEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+    put:
+      tags: [Backups]
+      operationId: updateBackupVault
+      summary: Configure encrypted copies with optimistic revision checking
+      x-dst-access: { profile: panel-manage, category: status, access: write, confirmation: confirm }
+      x-dst-strict-arguments: true
+      x-dst-transport: identity
+      description: Requires a signed-in administrator session. Not available to API keys, AI tools or delegated bots.
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackupVaultInput" }
+      responses:
+        "200":
+          description: Configure encrypted copies with optimistic revision checking
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupVaultEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /backup-vault/room-archives:
+    get:
+      tags: [Backups]
+      operationId: listRecoverableRoomArchives
+      summary: List the newest restorable backup set per room including rooms absent on this machine
+      x-dst-transport: identity
+      x-dst-access: { profile: panel-manage, category: status, access: read }
+      description: Requires an administrator session. Returns all known candidates and checks up to eight older unclassified backup sets on demand. If nextBeforeId is present, continue with that beforeId. Use the returned id to stage an import into a new room after restoring the controller. Export rechecks the actual files.
+      parameters:
+        - { name: beforeId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Recovery candidates from the restored database
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RoomArchivesEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /backup-vault/actions/import:
+    post:
+      tags: [Backups]
+      operationId: importBackupVaultCopy
+      summary: Decrypt a room copy into the save import wizard and queue analysis
+      x-dst-access: { profile: panel-manage, category: status, access: write, confirmation: confirm }
+      x-dst-strict-arguments: true
+      x-dst-transport: identity
+      description: Requires a signed-in administrator session. Not available to API keys, AI tools or delegated bots.
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackupCopyImportInput" }
+      responses:
+        "202":
+          description: Decrypt a room copy into the save import wizard and queue analysis
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SaveImportUploadEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /backup-vault/actions/snapshot:
+    post:
+      tags: [Backups]
+      operationId: createMachineBackup
+      summary: Queue an encrypted controller recovery package at the configured destination
+      x-dst-access: { profile: panel-manage, category: status, access: write, confirmation: confirm }
+      x-dst-strict-arguments: true
+      x-dst-intent:
+        purpose: "将面板配置、数据库、凭据和已备份的房间存档打包加密，复制到管理员已设好的位置并回读校验。仅包含已有房间备份，不采集实时世界。需查任务结果，恢复需离线进行。"
+        actions: [创建整机备份, 制作迁移恢复包]
+        queries: [我要换机器帮我打包面板和已有存档, 备份数据库和面板配置]
+        terms: [整机备份, 系统重装, 服务器迁移, 离线恢复]
+      x-dst-tool: { destructive: false, readOnly: false, risk: normal, runtime: any }
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "202":
+          description: Queue an encrypted controller recovery package at the configured destination
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /backup-sets/{backupSetId}/actions/replicate:
+    parameters: [{ name: backupSetId, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [Backups]
+      operationId: replicateDistributedBackupSet
+      summary: Copy a verified room archive to the configured backup destination
+      x-dst-access: { profile: panel-manage, category: status, access: write, confirmation: confirm }
+      x-dst-strict-arguments: true
+      x-dst-intent:
+        purpose: "复制指定房间备份集到管理员预先配置的位置，自动加密并回读校验。需要查看任务结果，不能指定新的目的地。"
+        actions: [复制备份到异地, 复制已校验存档]
+        queries: [把这份房间备份再存到云端, 把昨天的存档复制到备份盘]
+        terms: [异地复制, 云备份, 另存备份, 备份盘]
+      x-dst-tool: { destructive: false, readOnly: false, risk: normal, runtime: any }
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "202":
+          description: Copy a verified room archive to the configured backup destination
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /backup-sets/{backupSetId}/actions/import:
+    parameters: [{ name: backupSetId, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [Backups]
+      operationId: importBackupSetAsNewRoom
+      summary: Stage a verified backup for new-room import only and queue analysis
+      x-dst-access: { profile: panel-manage, category: status, access: write, confirmation: confirm }
+      x-dst-strict-arguments: true
+      x-dst-intent:
+        purpose: "将房间备份直接送入存档导入向导，仅允许新建房间。等待分析完成后再通过导入流程选择名称和目录，此操作不会直接创建或启动世界。"
+        actions: [用备份创建新房间, 导入房间副本]
+        queries: [用这份存档开个测试房, 复制现有世界不覆盖原房间]
+        terms: [恢复为新房间, 克隆存档, 测试副本, 存档导入]
+      x-dst-tool: { destructive: false, readOnly: false, risk: normal, runtime: any }
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "202":
+          description: Stage a verified backup for new-room import only and queue analysis
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SaveImportUploadEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
   /rooms/{roomId}/backup-sets:
     parameters:
       - $ref: "#/components/parameters/RoomID"
@@ -5247,6 +5441,8 @@ paths:
                 $ref: "#/components/schemas/BackupEnvelope"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
   /backups/{backupId}/download:
@@ -13596,6 +13792,7 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         sourceName: { type: string }
+        newRoomOnly: { type: boolean, description: When true this import can never replace an existing room. }
         status: { $ref: "#/components/schemas/SaveImportStatus" }
         size: { type: integer, format: int64, minimum: 0 }
         sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
@@ -19708,6 +19905,121 @@ components:
     DistributedBackupOperationStatus:
       type: string
       enum: [running, succeeded, rolled_back, recovery_required, failed]
+    RoomArchivesEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [items, total, unavailable]
+          properties:
+            total: { type: integer, minimum: 0 }
+            nextBeforeId: { type: string, format: uuid }
+            unavailable: { type: integer, minimum: 0, maximum: 8, description: "Unverifiable older backup sets in this batch." }
+            items:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, roomId, roomName, name, verifiedAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  roomId: { type: string }
+                  roomName: { type: string }
+                  name: { type: string }
+                  verifiedAt: { type: string, format: date-time }
+        error: { type: "null" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    BackupVaultInput:
+      type: object
+      additionalProperties: false
+      required: [revision, automatic, kind]
+      properties:
+        kind: { type: string, enum: [local, webdav, s3, oss, cos, agent] }
+        revision: { type: string, description: 'Read from GET first. The initial revision is 0.' }
+        automatic: { type: boolean, description: 'Copy newly created manual and scheduled room backup sets after validation.' }
+        directory: { type: string, description: 'Existing absolute local directory, local storage only.' }
+        endpoint: { type: string, description: 'Collection URL for WebDAV, service root for S3.' }
+        region: { type: string }
+        bucket: { type: string }
+        prefix: { type: string }
+        username: { type: string, description: 'WebDAV username or object storage access key ID.' }
+        targetId: { type: string, description: 'Only for a connected Agent.' }
+        installationId: { type: string }
+        secret: { type: string, writeOnly: true, description: 'WebDAV password or secret key. Blank reuses the stored secret only for the same destination.' }
+        password: { type: string, writeOnly: true, description: 'Recovery passphrase of 12 to 128 UTF-8 bytes. Blank keeps the existing passphrase.' }
+    BackupVault:
+      type: object
+      additionalProperties: false
+      required: [configured, revision, automatic, kind, hasSecret, hasPassword, records]
+      properties:
+        kind: { type: string, enum: ["", local, webdav, s3, oss, cos, agent] }
+        revision: { type: string, description: 'Read from GET first. The initial revision is 0.' }
+        automatic: { type: boolean, description: 'Copy newly created manual and scheduled room backup sets after validation.' }
+        directory: { type: string, description: 'Existing absolute local directory, local storage only.' }
+        endpoint: { type: string, description: 'Collection URL for WebDAV, service root for S3.' }
+        region: { type: string }
+        bucket: { type: string }
+        prefix: { type: string }
+        username: { type: string, description: 'WebDAV username or object storage access key ID.' }
+        targetId: { type: string, description: 'Only for a connected Agent.' }
+        installationId: { type: string }
+        configured: { type: boolean }
+        hasSecret: { type: boolean }
+        hasPassword: { type: boolean }
+        records: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/BackupCopyReceipt" } }
+    BackupCopyReceipt:
+      type: object
+      additionalProperties: false
+      required: [id, kind, name, fileName, status, size, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [room, machine] }
+        roomId: { type: string }
+        backupSetId: { type: string, format: uuid }
+        name: { type: string }
+        fileName: { type: string }
+        status: { type: string, enum: [pending, failed, verified] }
+        message: { type: string }
+        size: { type: integer, format: int64, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+        verifiedAt: { type: string, format: date-time }
+        jobId: { type: string, format: uuid }
+    BackupCopyImportInput:
+      type: object
+      additionalProperties: false
+      required: [fileName]
+      properties:
+        fileName: { type: string, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}[.]age$' }
+        password: { type: string, writeOnly: true, description: 'Optional passphrase used by an older file. Never changes the current settings.' }
+    BackupCoverage:
+      type: object
+      additionalProperties: false
+      required: [configured, automatic, latestLocalCopied]
+      properties:
+        latestLocalCopied: { type: boolean, description: True only if a verified receipt exists for the latest local backup set at the current destination. }
+        configured: { type: boolean }
+        automatic: { type: boolean }
+        localVerifiedAt: { type: string, format: date-time }
+        copyVerifiedAt: { type: string, format: date-time, description: 'Latest verified transfer to this destination. It need not be a copy of the newest set.' }
+        restoredAt: { type: string, format: date-time }
+        startedAt: { type: string, format: date-time, description: 'Present only when all previously running worlds were observed running after the latest successful restore.' }
+        lastError: { type: string }
+    BackupVaultEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/BackupVault" }
+        error: { type: "null" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    BackupCoverageEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/BackupCoverage" }
+        error: { type: "null" }
+        meta: { $ref: "#/components/schemas/Meta" }
     DistributedBackupOperation:
       type: object
       additionalProperties: false
@@ -19716,6 +20028,7 @@ components:
         id: { type: string, format: uuid }
         setId: { type: string, format: uuid }
         protectionSetId: { type: string, format: uuid }
+        startedAt: { type: string, format: date-time }
         roomId: { type: string }
         kind: { type: string, enum: [create, restore] }
         phase: { type: string }

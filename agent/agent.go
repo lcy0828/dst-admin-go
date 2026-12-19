@@ -833,9 +833,18 @@ func (a *Agent) sendCommandAck(connection *shared.SecureConnection, commandID, s
 		log.Printf("发送命令确认失败: 连接不可用")
 		return
 	}
-	if err := connection.SendEncrypted(ackMsg); err != nil {
+	if err := sendCommandReply(connection, commandID, ackMsg); err != nil {
 		log.Printf("发送命令确认失败: %v", err)
 	}
+}
+
+func sendCommandReply(connection *shared.SecureConnection, commandID string, msg *shared.Message) error {
+	if !strings.HasPrefix(commandID, shared.BackupChunkIDPrefix) {
+		return connection.SendEncrypted(msg)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return connection.SendEncryptedContext(ctx, msg)
 }
 
 func (a *Agent) executeCommand(cmdPayload shared.CommandPayload, connection *shared.SecureConnection) {
@@ -985,7 +994,7 @@ func (a *Agent) sendCommandResponse(connection *shared.SecureConnection, payload
 		log.Printf("发送命令响应失败: 连接不可用")
 		return
 	}
-	if err := connection.SendEncrypted(respMsg); err != nil {
+	if err := sendCommandReply(connection, payload.CommandID, respMsg); err != nil {
 		log.Printf("发送命令响应失败: %v", err)
 	}
 }
@@ -1277,7 +1286,7 @@ func (a *Agent) collectSystemInfo() map[string]interface{} {
 			shared.SteamLoginCapability, shared.SteamLoginV2Capability,
 			"runtime.mods.local-link.v1", shared.LocalModCapability,
 			"shard.control.v1", "shard.control.v2", "shard.runtime-mode.v1", "shard.skip-mod-update.v1", "runtime.driver.v2", "runtime.console.v2", shared.RuntimeLuaCapability, shared.RuntimeCommandDocumentCapability, "runtime.logs.v1", "runtime.chat-history.v1", "runtime.artifacts.v1", "runtime.worldstate.read.v1", "runtime.entity-artwork.v1", shared.PlayerInventoryCapability, "runtime.migration.v1",
-			"runtime.backup.v1", "runtime.restore.collector.v1", "runtime.mods.v1", "runtime.mods.state.v1", "runtime.mods.files.v1", "runtime.mods.inventory.v1", "runtime.mods.schema.v1", "runtime.mods.fetch.v2", "runtime.mods.download.v1", "runtime.mods.content-publish.v1", "runtime.progress.v1", "runtime.game-update.v1", "runtime.game-update-repair.v1", "runtime.game-install.v1", "runtime.luajit.v2", "runtime.cpu.v1", "runtime.configuration.v1", "runtime.configuration.read.v1", "runtime.configuration.mod-write.v1", "runtime.configuration.secrets.v1", "runtime.configuration.apply.v1", "runtime.maps.v1",
+			shared.RuntimeVaultCapability, "runtime.backup.v1", "runtime.restore.collector.v1", "runtime.mods.v1", "runtime.mods.state.v1", "runtime.mods.files.v1", "runtime.mods.inventory.v1", "runtime.mods.schema.v1", "runtime.mods.fetch.v2", "runtime.mods.download.v1", "runtime.mods.content-publish.v1", "runtime.progress.v1", "runtime.game-update.v1", "runtime.game-update-repair.v1", "runtime.game-install.v1", "runtime.luajit.v2", "runtime.cpu.v1", "runtime.configuration.v1", "runtime.configuration.read.v1", "runtime.configuration.mod-write.v1", "runtime.configuration.secrets.v1", "runtime.configuration.apply.v1", "runtime.maps.v1",
 			"runtime.network.v1", "runtime.network.endpoints.v1", "runtime.migration.shard-routing.v1", "runtime.room-recovery.v1",
 		)
 		if a.modPeerEnabled() {

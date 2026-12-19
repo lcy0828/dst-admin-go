@@ -810,6 +810,12 @@ func (s *Server) handleCommandResponse(agent *AgentConnection, msg *shared.Messa
 	// 保存命令执行结果
 	s.commandMutex.Lock()
 	cmdResult, exists := s.commandResults[respPayload.CommandID]
+	if !exists && strings.HasPrefix(respPayload.CommandID, backupChunkIDPrefix) {
+		// A duplicate or late reply after the only consumer has gone away.
+		// Reconstructing it would retain the entire base64 chunk in history.
+		s.commandMutex.Unlock()
+		return
+	}
 	if exists {
 		if cmdResult.AgentID != agent.AgentID {
 			s.commandMutex.Unlock()
@@ -930,6 +936,10 @@ func (s *Server) SendShardOperation(agentID string, request shared.ShardOperatio
 }
 
 func (s *Server) SendRuntimeOperation(agentID string, request shared.RuntimeOperationRequest, timeout int) (string, error) {
+	return s.SendRuntimeOperationContext(context.Background(), agentID, request, timeout)
+}
+
+func (s *Server) SendRuntimeOperationContext(ctx context.Context, agentID string, request shared.RuntimeOperationRequest, timeout int) (string, error) {
 	if request.ProtocolVersion != shared.RuntimeOperationProtocolVersion || !shared.IsRuntimeAction(request.Action) ||
 		timeout < 5 || timeout > runtimeOperationTimeoutLimit(request.Action) || strings.TrimSpace(request.InstallationID) == "" ||
 		strings.TrimSpace(request.Cluster) == "" || strings.TrimSpace(request.Shard) == "" ||
@@ -944,6 +954,13 @@ func (s *Server) SendRuntimeOperation(agentID string, request shared.RuntimeOper
 		return "", err
 	}
 	requestCopy := request
+	if IsBackupChunk(request.Action) {
+		ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		defer cancel()
+		return s.sendCommandPayloadContext(ctx, agentID, shared.CommandPayload{
+			Type: string(request.Action), RuntimeOperation: &requestCopy, Timeout: timeout,
+		}, content)
+	}
 	return s.sendCommandPayload(agentID, shared.CommandPayload{
 		Type: string(request.Action), RuntimeOperation: &requestCopy, Timeout: timeout,
 	}, content)
@@ -1041,10 +1058,44 @@ func (s *Server) SendAgentUpgrade(agentID string, request shared.AgentUpgradeReq
 	}, string(audit))
 }
 
+// Each backup chunk has one transport consumer. Mark its opaque command ID so
+// late replies can be dropped without retaining a growing list of expired IDs.
+const backupChunkIDPrefix = shared.BackupChunkIDPrefix
+
+// IsBackupChunk identifies one-off data transfers. Operations such as staging
+// and publishing a backup keep their ordinary command history.
+func IsBackupChunk(action shared.RuntimeAction) bool {
+	switch action {
+	case shared.RuntimeActionBackupRead, shared.RuntimeActionRestoreWrite, shared.RuntimeActionVaultRead, shared.RuntimeActionVaultWrite:
+		return true
+	}
+	return false
+}
+
+func (s *Server) releaseBackupChunk(commandID string) {
+	s.commandMutex.Lock()
+	defer s.commandMutex.Unlock()
+	if result := s.commandResults[commandID]; result != nil {
+		notifyCommandResultLocked(result)
+		delete(s.commandResults, commandID)
+	}
+}
+
 func (s *Server) sendCommandPayload(agentID string, payload shared.CommandPayload, auditContent string) (string, error) {
+	return s.sendCommandPayloadContext(context.Background(), agentID, payload, auditContent)
+}
+
+func (s *Server) sendCommandPayloadContext(ctx context.Context, agentID string, payload shared.CommandPayload, auditContent string) (string, error) {
+	chunk := payload.RuntimeOperation != nil && IsBackupChunk(payload.RuntimeOperation.Action)
 
 	// 查找Agent
-	s.agentMutex.RLock()
+	if chunk {
+		if err := shared.LockForTransfer(ctx, s.agentMutex.TryRLock); err != nil {
+			return "", err
+		}
+	} else {
+		s.agentMutex.RLock()
+	}
 	agent, exists := s.agents[agentID]
 	s.agentMutex.RUnlock()
 
@@ -1055,6 +1106,15 @@ func (s *Server) sendCommandPayload(agentID string, payload shared.CommandPayloa
 
 	// 创建命令ID
 	commandID := shared.GenerateCommandID() // 使用专用的命令ID生成函数
+	sent := false
+	if chunk {
+		commandID = backupChunkIDPrefix + commandID
+		defer func() {
+			if !sent {
+				s.releaseBackupChunk(commandID)
+			}
+		}()
+	}
 	// 创建命令负载
 	payload.CommandID = commandID
 
@@ -1088,7 +1148,13 @@ func (s *Server) sendCommandPayload(agentID string, payload shared.CommandPayloa
 	}
 
 	// 发送命令
-	agent.Mutex.Lock()
+	if chunk {
+		if err := shared.LockForTransfer(ctx, agent.Mutex.TryLock); err != nil {
+			return "", err
+		}
+	} else {
+		agent.Mutex.Lock()
+	}
 	if agent.Connection == nil {
 		agent.Mutex.Unlock()
 
@@ -1103,7 +1169,7 @@ func (s *Server) sendCommandPayload(agentID string, payload shared.CommandPayloa
 		return "", fmt.Errorf("Agent连接已关闭: %s", agentID)
 	}
 
-	err = agent.Connection.SendEncrypted(cmdMsg)
+	err = agent.Connection.SendEncryptedContext(ctx, cmdMsg)
 	agent.Mutex.Unlock()
 
 	if err != nil {
@@ -1115,9 +1181,10 @@ func (s *Server) sendCommandPayload(agentID string, payload shared.CommandPayloa
 		s.commandMutex.Unlock()
 
 		log.Printf("发送命令失败: %v, 命令ID: %s", err, commandID)
-		return "", fmt.Errorf("发送命令失败: %v", err)
+		return "", fmt.Errorf("发送命令失败: %w", err)
 	}
 
+	sent = true
 	return commandID, nil
 }
 
@@ -1592,6 +1659,11 @@ func (s *Server) GetCommandResult(commandID string) (*CommandResult, error) {
 // WaitCommandResult returns as soon as a result arrives. Progress callbacks run
 // outside commandMutex, so they cannot block Agent message processing.
 func (s *Server) WaitCommandResult(ctx context.Context, commandID string, onProgress func(shared.CommandProgressPayload)) (*CommandResult, error) {
+	if strings.HasPrefix(commandID, backupChunkIDPrefix) {
+		// The returned snapshot owns the payload. Release the cache on all
+		// exits, including pre-cancellation, timeout and gateway shutdown.
+		defer s.releaseBackupChunk(commandID)
+	}
 	var progressSequence uint64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -1647,7 +1719,7 @@ func (s *Server) GetCommandResults(agentID string, limit int) []*CommandResult {
 
 	// 复制结果到临时切片，如果指定了agentID则只返回该agent的结果
 	for _, result := range s.commandResults {
-		if agentID == "" || result.AgentID == agentID {
+		if !strings.HasPrefix(result.CommandID, backupChunkIDPrefix) && (agentID == "" || result.AgentID == agentID) {
 			value := commandResultSnapshot(result)
 			results = append(results, &value)
 		}
@@ -1691,6 +1763,11 @@ func (s *Server) cleanupCommandResults() {
 
 			s.commandMutex.Lock()
 			for id, result := range s.commandResults {
+				// In-flight transfers have no end time yet. Their waiter owns
+				// cleanup, even when the daily history sweep overlaps a send.
+				if result.EndTime == 0 && strings.HasPrefix(id, backupChunkIDPrefix) && result.StartTime >= cutoffTime {
+					continue
+				}
 				if result.EndTime < cutoffTime {
 					notifyCommandResultLocked(result)
 					delete(s.commandResults, id)

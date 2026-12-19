@@ -126,6 +126,7 @@ const (
 )
 
 type Operation struct {
+	StartedAt             *time.Time                               `json:"startedAt,omitempty"`
 	OriginalRuntimeModes  map[string]shared.RuntimePerformanceMode `json:"originalRuntimeModes,omitempty"`
 	ID                    string                                   `json:"id"`
 	SetID                 string                                   `json:"setId"`

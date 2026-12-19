@@ -5,8 +5,10 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
+	filippo.io/age v1.4.0
 	github.com/GianlucaP106/gotmux v0.3.0
 	github.com/PuerkitoBio/goquery v1.8.0
+	github.com/aws/aws-sdk-go-v2 v1.51.1
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gin-gonic/gin v1.9.1
 	github.com/go-ini/ini v1.67.0
@@ -33,10 +35,12 @@ require (
 )
 
 require (
+	filippo.io/hpke v0.4.0 // indirect
 	github.com/andybalholm/cascadia v1.3.1 // indirect
 	github.com/antchfx/htmlquery v1.2.5 // indirect
 	github.com/antchfx/xmlquery v1.3.13 // indirect
 	github.com/antchfx/xpath v1.3.8 // indirect
+	github.com/aws/smithy-go v1.31.2 // indirect
 	github.com/bytedance/sonic v1.9.1 // indirect
 	github.com/chenzhuoyu/base64x v0.0.0-20221115062448-fe3a3abad311 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.2 // indirect

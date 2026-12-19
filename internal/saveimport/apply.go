@@ -39,6 +39,9 @@ func (s *Service) Apply(ctx context.Context, id, jobID string, request ApplyRequ
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	if value.NewRoomOnly && ((request.Mode != ApplyModeNew && request.Mode != ApplyModeClone) || request.TargetRoomID != "") {
+		return ApplyResult{}, ErrInvalidRequest
+	}
 	if value.Status != StatusReady && value.Status != StatusApplied {
 		return ApplyResult{}, ErrImportNotReady
 	}

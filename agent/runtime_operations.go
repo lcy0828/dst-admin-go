@@ -76,6 +76,9 @@ func (a *Agent) executeRuntimeOperationContext(parent context.Context, commandTy
 	defer cancel()
 
 	if !shared.RuntimeOperationRequiresLease(*request) {
+		if request.Action == shared.RuntimeActionVaultRead {
+			return a.vaultChunk(operationContext, *request)
+		}
 		if request.Action == shared.RuntimeActionPlayerInventory {
 			return a.readPlayerInventory(operationContext, installation, *request)
 		}
@@ -135,7 +138,9 @@ func (a *Agent) executeRuntimeOperationContext(parent context.Context, commandTy
 		return a.observeRuntimeAction(operationContext, control, installation, *request)
 	}
 	lockKey := request.InstallationID + "\x00" + request.Cluster
-	if isModAction(request.Action) {
+	if request.Action == shared.RuntimeActionVaultWrite {
+		lockKey = runtimeOperationRoomKey(*request)
+	} else if isModAction(request.Action) {
 		lockKey = request.InstallationID + "\x00mods"
 	} else if request.Action == shared.RuntimeActionLuaJITInstall || request.Action == shared.RuntimeActionLuaJITDownload {
 		lockKey = request.InstallationID + "\x00game-version"
@@ -159,6 +164,24 @@ func (a *Agent) executeRuntimeOperationContext(parent context.Context, commandTy
 		return shared.RuntimeOperationResult{}, err
 	}
 	defer release()
+	if request.Action == shared.RuntimeActionVaultWrite && !request.LeaseExpiresAt.After(a.now()) {
+		return shared.RuntimeOperationResult{}, errVaultChunk
+	}
+	if request.Action == shared.RuntimeActionVaultWrite && request.Backup.Offset > 0 {
+		// The file length fences sequential appends. Persist the first and
+		// publishing receipts only, keeping the lease check on every chunk.
+		a.shardState.mu.Lock()
+		room := a.shardState.Rooms[runtimeOperationRoomKey(*request)]
+		sameUpload := room.FencingToken == request.FencingToken && room.LeaseID == request.LeaseID &&
+			room.VaultUpload != nil && *room.VaultUpload == uploadFor(*request)
+		a.shardState.mu.Unlock()
+		if !sameUpload {
+			return shared.RuntimeOperationResult{}, errVaultChunk
+		}
+		if request.Backup.Offset+int64(len(request.Backup.Data)) < request.Backup.Size {
+			return a.vaultChunk(operationContext, *request)
+		}
+	}
 	if cached, beginErr := a.shardState.beginRuntime(*request, now); cached != nil {
 		return *cached, beginErr
 	} else if beginErr != nil {
@@ -166,7 +189,9 @@ func (a *Agent) executeRuntimeOperationContext(parent context.Context, commandTy
 	}
 	var result shared.RuntimeOperationResult
 	var operationErr error
-	if shared.IsGameInstallationAction(request.Action) {
+	if request.Action == shared.RuntimeActionVaultWrite {
+		result, operationErr = a.vaultChunk(operationContext, *request)
+	} else if shared.IsGameInstallationAction(request.Action) {
 		result, operationErr = a.executeGameInstallation(operationContext, installation, *request)
 	} else if request.Action == shared.RuntimeActionLuaJITInstall || request.Action == shared.RuntimeActionLuaJITDownload {
 		result, operationErr = a.executeLuaJITAction(operationContext, installation, *request)
@@ -829,6 +854,8 @@ func validateBackupOperationPayload(request shared.RuntimeOperationRequest) erro
 		return backup.Size == 0 && backup.ContentSize == 0 && backup.FileCount == 0 && backup.SHA256 == "" && backup.SharedSHA256 == "" && len(backup.Data) == 0
 	}
 	switch request.Action {
+	case shared.RuntimeActionVaultRead, shared.RuntimeActionVaultWrite:
+		return validateVaultChunk(request)
 	case shared.RuntimeActionBackupStage, shared.RuntimeActionBackupRelease, shared.RuntimeActionRestorePrepare,
 		shared.RuntimeActionRestoreRollback, shared.RuntimeActionRestoreComplete:
 		if backup.Offset != 0 || backup.PublishShared || !emptyDescriptor() {
@@ -988,6 +1015,9 @@ func (a *Agent) transferManager(installation RuntimeInstallation) (*shardtransfe
 }
 
 func runtimeActionRequiresExistingShard(action shared.RuntimeAction) bool {
+	if action == shared.RuntimeActionVaultWrite || action == shared.RuntimeActionVaultRead {
+		return false
+	}
 	if shared.IsGameInstallationAction(action) {
 		return false
 	}
@@ -1229,6 +1259,12 @@ func (state *shardOperationState) beginRuntime(request shared.RuntimeOperationRe
 	if request.FencingToken == room.FencingToken && room.FencingToken > 0 && room.LeaseID != request.LeaseID {
 		return nil, errors.New("fencing token 已由另一租约占用")
 	}
+	if request.Action == shared.RuntimeActionVaultWrite && request.Backup.Offset == 0 {
+		if request.FencingToken == room.FencingToken && room.VaultUpload != nil {
+			return nil, errVaultChunk
+		}
+		room.VaultUpload = nil
+	}
 	room.FencingToken, room.LeaseID = request.FencingToken, request.LeaseID
 	room.RuntimeOperations[request.OperationKey] = rememberedRuntimeOperation{
 		OperationID: request.OperationID, Action: request.Action, Cluster: request.Cluster, Shard: request.Shard, Fingerprint: fingerprint, AcceptedAt: now.UTC(),
@@ -1255,6 +1291,10 @@ func (state *shardOperationState) finishRuntime(request shared.RuntimeOperationR
 		return errors.New("Agent Runtime 操作状态缺失")
 	}
 	remembered.Completed, remembered.Result = true, result
+	if request.Action == shared.RuntimeActionVaultWrite && request.Backup.Offset == 0 && operationErr == nil && result.Outcome == shared.RuntimeOutcomeConfirmed {
+		upload := uploadFor(request)
+		room.VaultUpload = &upload
+	}
 	if operationErr != nil {
 		remembered.ErrorMessage = operationErr.Error()
 	}
@@ -1265,6 +1305,9 @@ func (state *shardOperationState) finishRuntime(request shared.RuntimeOperationR
 }
 
 func runtimeOperationRoomKey(request shared.RuntimeOperationRequest) string {
+	if request.Action == shared.RuntimeActionVaultWrite {
+		return request.InstallationID + "\x00.backup-vault"
+	}
 	if shared.IsSteamLoginAction(request.Action) {
 		return request.InstallationID + "\x00steam-login"
 	}

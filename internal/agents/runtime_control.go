@@ -17,7 +17,24 @@ func (s *Service) ExecuteRuntime(ctx context.Context, targetID string, request s
 	}
 	agentID := strings.TrimPrefix(targetID, "agent:")
 	finishAgent := requesttiming.Start(ctx, "controller.agent_metadata")
-	agent, err := s.Agent(agentID)
+	// The vault driver already resolved the installation at the beginning
+	// of this transfer. Check its latest synchronized row without triggering
+	// a fleet-wide inventory refresh and database write for every 256 KiB.
+	var agent Agent
+	var err error
+	vault := request.Action == shared.RuntimeActionVaultRead || request.Action == shared.RuntimeActionVaultWrite
+	if vault {
+		if !agentIDPattern.MatchString(agentID) {
+			finishAgent()
+			return RuntimeExecutionResult{}, ErrAgentNotFound
+		}
+		agent, err = s.store.Agent(agentID)
+		// Store.Agent returns the raw snapshot. Resolve the installation list
+		// from it, without falling back to the default runtime configuration.
+		agent.Installations = advertisedRuntimeInstallations(agent.Details)
+	} else {
+		agent, err = s.Agent(agentID)
+	}
 	finishAgent()
 	if err != nil {
 		return RuntimeExecutionResult{}, err
@@ -41,7 +58,7 @@ func (s *Service) ExecuteRuntime(ctx context.Context, targetID string, request s
 		return RuntimeExecutionResult{}, errors.New("请升级该节点的 Agent 以支持仅用户名凭据复用或一次性验证码登录")
 	}
 	registeredScope := agent.InstallationRegistrySupported && (request.Action == shared.RuntimeActionLuaEnsure || request.Action == shared.RuntimeActionPlayerInventory || strings.HasPrefix(string(request.Action), "runtime.mods.") || request.Action == shared.RuntimeActionModConfigurationWrite)
-	if registeredScope || shared.IsGameInstallationAction(request.Action) || request.Action == shared.RuntimeActionLuaJITObserve || (request.Action == shared.RuntimeActionLuaJITInstall || request.Action == shared.RuntimeActionLuaJITDownload) {
+	if vault || registeredScope || shared.IsGameInstallationAction(request.Action) || request.Action == shared.RuntimeActionLuaJITObserve || (request.Action == shared.RuntimeActionLuaJITInstall || request.Action == shared.RuntimeActionLuaJITDownload) {
 		registered := false
 		for _, installation := range agent.Installations {
 			if installation.ID == request.InstallationID {
@@ -112,6 +129,8 @@ func runtimeCapability(action shared.RuntimeAction) string {
 		return "runtime.migration.v1"
 	case shared.RuntimeActionMigrationPeerGrant, shared.RuntimeActionMigrationFetch:
 		return "runtime.migration.peer.v1"
+	case shared.RuntimeActionVaultWrite, shared.RuntimeActionVaultRead:
+		return shared.RuntimeVaultCapability
 	case shared.RuntimeActionBackupStage, shared.RuntimeActionBackupRead, shared.RuntimeActionBackupRelease,
 		shared.RuntimeActionRestoreBegin, shared.RuntimeActionRestoreWrite, shared.RuntimeActionRestorePrepare,
 		shared.RuntimeActionRestorePublish, shared.RuntimeActionRestoreRollback, shared.RuntimeActionRestoreComplete:

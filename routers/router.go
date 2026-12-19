@@ -22,6 +22,7 @@ import (
 	"dont/internal/authn"
 	"dont/internal/automation"
 	backupapi "dont/internal/backups"
+	"dont/internal/backupvault"
 	"dont/internal/buildinfo"
 	"dont/internal/capabilities"
 	"dont/internal/chatlogs"
@@ -1388,6 +1389,18 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		return nil, err
 	}
 	saveImportHandler := httpapi.NewSaveImportHandler(saveImportService, jobService)
+	backupVault, err := backupvault.New(models.DB(), tablePrefix, backupPath, distributedBackupStore, distributedBackupService, saveImportService, jobService, backupvault.NewAgentStorage(agentService, operationLeaseService))
+	if err != nil {
+		return nil, err
+	}
+	if !deploymentProfile.MemberEnabled {
+		distributedBackupService.ConfigureVerifiedCopy(func(set distributedbackup.Set) {
+			if err := backupVault.Automatic(set); err != nil {
+				log.Printf("[BackupVault] %s: %s", set.ID, backupvault.Message(err))
+			}
+		})
+	}
+	backupVaultHandler := httpapi.NewBackupVaultHandler(backupVault, distributedBackupStore, roomService, saveImportHandler)
 	automationHandler := httpapi.NewAutomationHandler(automationService, automationScheduler)
 	backupScheduleHandler := httpapi.NewBackupScheduleHandler(automationService, backupService, automationScheduler)
 	if backgroundEnabled {
@@ -1566,7 +1579,11 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	if err := gameUpdateHandler.ConfigureReleases(gameReleaseCoordinator); err != nil {
 		return nil, err
 	}
+	backupService.ConfigureArchiveInUse(backupVault.PackingMachine)
 	distributedBackupService.ConfigureDeletionGuard(func(value distributedbackup.Set) error {
+		if err := backupVault.CheckDeletion(value); err != nil {
+			return err
+		}
 		if value.Kind != "protection" {
 			return nil
 		}
@@ -1685,7 +1702,9 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	{
 		// Reject local Member mutations before validating write-specific headers so
 		// every blocked request reports the same read-only contract.
-		v2 := api.Group("/v2", httpapi.FleetMemberPolicy(deploymentProfile.MemberEnabled), idempotencyStore.Middleware())
+		baseV2 := api.Group("/v2", httpapi.FleetMemberPolicy(deploymentProfile.MemberEnabled))
+		backupVaultHandler.Register(baseV2.Group("", httpapi.RuntimeTargetBoundary()), idempotencyStore.Middleware())
+		v2 := baseV2.Group("", idempotencyStore.Middleware())
 		v2.Use(httpapi.RuntimeTargetBoundary())
 		authHandler.Register(v2.Group("/auth"))
 		gameNotificationHandler.Register(v2)

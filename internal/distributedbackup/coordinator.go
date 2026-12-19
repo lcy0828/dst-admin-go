@@ -68,6 +68,7 @@ type Coordinator struct {
 	now           func() time.Time
 	mutations     runtimedriver.RuntimeMutationObserver
 	deletionGuard func(Set) error
+	onVerified    func(Set)
 	notifier      BackupNotifier
 }
 
@@ -134,7 +135,15 @@ func (c *Coordinator) Create(ctx context.Context, roomID, name, kind, sourceJobI
 	return c.CreateWithMode(ctx, roomID, name, kind, sourceJobID, ModeCold)
 }
 
-func (c *Coordinator) CreateWithMode(ctx context.Context, roomID, name, kind, sourceJobID, mode string) (Set, error) {
+// ConfigureVerifiedCopy runs after releasing the room and operation lease.
+func (c *Coordinator) ConfigureVerifiedCopy(fn func(Set)) { c.onVerified = fn }
+
+func (c *Coordinator) CreateWithMode(ctx context.Context, roomID, name, kind, sourceJobID, mode string) (result Set, resultErr error) {
+	defer func() {
+		if resultErr == nil && result.Status == StatusVerified && c.onVerified != nil {
+			c.onVerified(result)
+		}
+	}()
 	if mode == "" {
 		mode = ModeCold
 	}
@@ -529,6 +538,10 @@ func (c *Coordinator) partSharedCompatibilitySHA(part Part) (string, error) {
 }
 
 func (c *Coordinator) classifySet(value Set) Set {
+	return c.classifySetContext(context.Background(), value)
+}
+
+func (c *Coordinator) classifySetContext(ctx context.Context, value Set) Set {
 	value.ValidationError = ""
 	value.Restorable = len(value.Parts) > 0
 	value.ContentKind = shardtransfer.BackupContentGameSave
@@ -562,7 +575,7 @@ func (c *Coordinator) classifySet(value Set) Set {
 		} else if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
 			part.ArtifactState = "missing"
 			part.ContentKind, part.Restorable, part.ValidationError = "unknown", false, "BACKUP_FILE_MISSING"
-		} else if verifyErr := verifyRegularFile(context.Background(), path, part.Size, part.SHA256); verifyErr != nil {
+		} else if verifyErr := verifyRegularFile(ctx, path, part.Size, part.SHA256); verifyErr != nil {
 			part.ArtifactState = "corrupt"
 			part.ContentKind, part.Restorable, part.ValidationError = "unknown", false, verifyErr.Error()
 		} else if inspection, inspectErr := shardtransfer.InspectBackupArchive(path); inspectErr != nil {
@@ -594,6 +607,11 @@ func (c *Coordinator) classifySet(value Set) Set {
 			}
 		}
 	}
+	if value.ArtifactState == "available" && value.Status == StatusVerified && c.verifyInventory(value) != nil {
+		value.Restorable = false
+		value.ArtifactState = "corrupt"
+		value.ValidationError = appendValidation(value.ValidationError, "BACKUP_MANIFEST_INVALID")
+	}
 	if value.ArtifactState != "available" {
 		value.ContentKind = "unknown"
 	} else if !value.Restorable {
@@ -601,6 +619,7 @@ func (c *Coordinator) classifySet(value Set) Set {
 	}
 	return value
 }
+
 func artifactPriority(state string) int {
 	switch state {
 	case "corrupt":
@@ -717,11 +736,12 @@ func (c *Coordinator) stopAll(ctx context.Context, parts []runtimePart, operatio
 	}
 }
 
-func (c *Coordinator) restartWorlds(ctx context.Context, parts []runtimePart, worldIDs []string, operation Operation, lease *operationlease.Lease) error {
+func (c *Coordinator) restartWorlds(ctx context.Context, parts []runtimePart, worldIDs []string, operation *Operation, lease *operationlease.Lease) error {
 	selected := make(map[string]bool, len(worldIDs))
 	for _, id := range worldIDs {
 		selected[id] = true
 	}
+	confirmed := 0
 	var failures error
 	for index, part := range orderedRuntimeParts(parts, true) {
 		if !selected[part.part.WorldID] {
@@ -733,8 +753,17 @@ func (c *Coordinator) restartWorlds(ctx context.Context, parts []runtimePart, wo
 		}
 		request := c.runtimeOperation(*lease, operation.ID, "restart", index, 0)
 		request.RuntimeMode = operation.OriginalRuntimeModes[part.part.WorldID]
-		_, err := part.driver.ExecuteShard(ctx, part.target, request, shared.ShardActionStart, stopTimeout)
+		receipt, err := part.driver.ExecuteShard(ctx, part.target, request, shared.ShardActionStart, stopTimeout)
+		if err == nil && receipt.Status.State == "running" && receipt.Action == shared.ShardActionStart {
+			confirmed++
+		}
 		failures = errors.Join(failures, err)
+	}
+	// Only attach evidence to a published restore, never to a rollback,
+	// a stopped room, or an older Agent that acknowledged just the command.
+	if operation.Kind == "restore" && (operation.Phase == "resuming" || operation.Phase == "published") && failures == nil && confirmed > 0 && confirmed == len(selected) {
+		now := c.now().UTC()
+		operation.StartedAt = &now
 	}
 	return failures
 }
@@ -763,7 +792,7 @@ func validateRunningModes(parts []runtimePart, running []string) error {
 // Keep completed data work recoverable until every previously running world
 // has resumed. Recovery can then retry startup without publishing saves again.
 func (c *Coordinator) resumeOperationWorlds(ctx context.Context, parts []runtimePart, operation *Operation, lease *operationlease.Lease) error {
-	if err := c.restartWorlds(ctx, parts, operation.OriginalRunningWorlds, *operation, lease); err != nil {
+	if err := c.restartWorlds(ctx, parts, operation.OriginalRunningWorlds, operation, lease); err != nil {
 		return c.markRecoveryRequired(operation, errors.Join(errors.New("恢复原运行世界失败"), err))
 	}
 	if operation.Status == OperationRunning {

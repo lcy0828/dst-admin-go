@@ -81,6 +81,33 @@ Manual backups in the UI use the consistency coordinator. Existing ZIP backups r
 
 Upload staging uses the corresponding feature's data directory; reserve disk space for the upload and processing. HTTP upload reads allow up to two hours. Configure any reverse proxy with matching size and time limits. Temporary upload and export files left after a crash are reclaimed at startup or on the next operation of the same type. Files used by active uploads or downloads are protected.
 
+## Offsite backups and room copies
+
+Open **Backups → Offsite backups**. Configure one destination shared by all rooms. Keep the recovery passphrase separately from the panel. Older files still require their original passphrase.
+
+| Destination | Setup | Maximum encrypted file size |
+| --- | --- | --- |
+| Local directory | Use an existing absolute path that allows reads, writes and hard links. Mount the disk inside the container for Docker | 64 GiB |
+| WebDAV | Use an existing collection and subdirectory. HTTPS is recommended | 64 GiB |
+| Alibaba Cloud OSS or Tencent Cloud COS | Supply the region, bucket and access keys. Include the APPID in a COS bucket name. Allow uploads and reads for the selected prefix | 5 GiB |
+| S3-compatible storage | Supply the service root, region, bucket and access keys. Path-style access is required | 5 GiB |
+| Connected machine | Select a compatible Agent and installation. Upgrade the Agent if necessary. Files are stored under `<operation-state-file>.vault/<installation-id>/` on that machine | 64 GiB |
+
+Try copying one complete room backup first. The task area shows encryption, transfer and verification. Verification downloads the encrypted file and compares size and contents. Both directions consume bandwidth. Another directory on the same disk cannot protect against disk failure.
+
+- **Automatic copying** is off by default. Once enabled, verified manual and scheduled room backup sets are copied one at a time. Older sets and pre-operation protection sets can be copied manually. The automatic switch affects future backups. Queued jobs continue. Wait for transfers to finish before changing the destination, credentials or passphrase. Local cleanup leaves the additional copies in place. Manage storage capacity and retention at the destination.
+- **Create a new room** from a local backup set. Review the name, available directory, ports, Mods and cluster credentials. The original room is preserved. Older individual ZIP archives can use the regular save import wizard.
+- **Recover a room copy** by selecting a verified record or by entering the complete `.age` file name after configuring the original destination. Room imports support saves up to 16 GiB. The wizard defaults to creating a new room. Replacing a room requires choosing the target and confirming replacement. Check the destination, jobs and import list before repeating interrupted requests.
+- **Move the panel** by backing up each room first and creating a [machine backup](machine-recovery.en.md). After offline extraction and connecting the restored data, the recovery list shows the latest restorable set for each room, even on an empty host.
+
+Scheduled cleanup skips source backups queued for copying or being copied until a later run. Local files are also protected while a machine package is being assembled. If any world is missing or the shard directories and files disagree with the original inventory, copying and recovery stop. Check the source or select another backup.
+
+The dashboard shows recorded verification times. The latest local and offsite checks may refer to different saves. The dashboard matches backup identities, so a recent upload of an older save cannot hide a newer local save awaiting copying. Restore times refer to successful in-place restores. Startup evidence requires a running result for every previously running world. File verification alone, importing a copy or restoring a stopped room produces no startup evidence.
+
+### MCP and AstrBot
+
+Panel management connections can discover `api_getRoomBackupCoverage`, `api_replicateDistributedBackupSet`, `api_importBackupSetAsNewRoom` and `api_createMachineBackup`. Room restrictions, administrator permissions and write confirmations still apply. Check the final job result. Manage destinations, storage credentials and recovery passphrases in an authenticated panel session. Never send them to group chat.
+
 ## Room selection and loading states
 
 Tasks, groups, history, and statistics belong to a selected room. A sole accessible room is selected automatically. With multiple rooms, the page restores an accessible selection from the browser session or asks you to choose; it does not show an empty task list before selection. Loading failures provide retry, and no rooms, no tasks, and no filter matches have separate states.

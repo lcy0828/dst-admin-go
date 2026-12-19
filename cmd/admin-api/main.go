@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"dont/internal/adminserver"
 	"dont/internal/buildinfo"
+	"dont/internal/machinerecovery"
 	"dont/internal/servicelogs"
 	"dont/internal/softwareupdate"
 	"dont/internal/webui"
@@ -18,6 +20,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == machinerecovery.CommandName {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := machinerecovery.RunRestoreCommand(ctx, os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	address := flag.String("addr", "127.0.0.1:18000", "HTTP listen address")
 	version := flag.Bool("version", false, "print build metadata and exit")
 	flag.Parse()

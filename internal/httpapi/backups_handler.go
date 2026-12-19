@@ -267,6 +267,8 @@ func backupFailure(c *gin.Context, err error) {
 		Failure(c, http.StatusUnprocessableEntity, "CONFIRMATION_REQUIRED", "请输入完整房间名确认恢复", nil)
 	case errors.Is(err, backupapi.ErrWorldRunning):
 		Failure(c, http.StatusConflict, "WORLD_RUNNING", "停止全部分片后才能恢复备份", nil)
+	case errors.Is(err, backupapi.ErrArchiveInUse):
+		Failure(c, http.StatusConflict, "BACKUP_SET_IN_USE", err.Error(), nil)
 	case errors.Is(err, backupapi.ErrConsistentBackupRequired):
 		Failure(c, http.StatusConflict, "CONSISTENT_BACKUP_REQUIRED", backupapi.ErrConsistentBackupRequired.Error(), nil)
 	case errors.Is(err, backupapi.ErrRoomNotManaged):

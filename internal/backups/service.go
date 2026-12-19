@@ -46,6 +46,7 @@ var (
 	ErrConfirmationNeeded       = errors.New("backup restore confirmation does not match")
 	ErrWorldRunning             = errors.New("all worlds must be stopped before restore")
 	ErrConsistentBackupRequired = errors.New("运行中的房间请使用一致性备份；旧 ZIP 备份仅支持已停止的房间")
+	ErrArchiveInUse             = errors.New("正在制作整机备份，请稍后再删除")
 	ErrBackupRoomMismatch       = errors.New("backup does not belong to room")
 	ErrUnsafeBackupPath         = errors.New("backup path is unsafe")
 	ErrSnapshotPolicyInvalid    = errors.New("backup snapshot policy is invalid")
@@ -69,15 +70,22 @@ type archiveSummary struct {
 }
 
 type Service struct {
-	saveRoot   string
-	backupRoot string
-	rooms      RoomCatalog
-	runtime    Runtime
-	store      *Store
-	now        func() time.Time
-	locksMu    sync.Mutex
-	roomLocks  map[string]*sync.Mutex
-	guard      runtimeguard.MutationGuard
+	saveRoot     string
+	backupRoot   string
+	rooms        RoomCatalog
+	runtime      Runtime
+	store        *Store
+	now          func() time.Time
+	locksMu      sync.Mutex
+	roomLocks    map[string]*sync.Mutex
+	guard        runtimeguard.MutationGuard
+	archiveInUse func() bool
+}
+
+// ConfigureArchiveInUse protects registered legacy ZIPs during a controller
+// snapshot. Set this hook before serving requests or starting schedulers.
+func (s *Service) ConfigureArchiveInUse(inUse func() bool) {
+	s.archiveInUse = inUse
 }
 
 func (s *Service) ConfigureMutationGuard(guard runtimeguard.MutationGuard) {
@@ -244,6 +252,9 @@ func (s *Service) Delete(id string) (Backup, error) {
 	filePath, _, err := s.backupPath(value)
 	if err != nil {
 		return Backup{}, err
+	}
+	if s.archiveInUse != nil && s.archiveInUse() {
+		return Backup{}, ErrArchiveInUse
 	}
 	tombstone := filePath + ".deleting-" + uuid.NewString()
 	if err := os.Rename(filePath, tombstone); err != nil {
@@ -501,6 +512,9 @@ func (s *Service) PruneSnapshots(ctx context.Context, roomID string, keep int) (
 		filePath, _, pathErr := s.backupPath(item)
 		if pathErr != nil {
 			return bytes, removed, pathErr
+		}
+		if s.archiveInUse != nil && s.archiveInUse() {
+			return bytes, removed, nil
 		}
 		tombstone := filePath + ".pruning-" + uuid.NewString()
 		if err := os.Rename(filePath, tombstone); err != nil {

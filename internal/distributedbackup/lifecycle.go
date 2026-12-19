@@ -212,6 +212,11 @@ func (c *Coordinator) PruneSnapshots(ctx context.Context, roomID string, keep in
 			return size, count, err
 		}
 		if err := c.deleteSet(value); err != nil {
+			if errors.Is(err, ErrInUse) {
+				// Keep this source until a later run, without failing a new
+				// verified backup or blocking cleanup of unrelated sets.
+				continue
+			}
 			return size, count, err
 		}
 		size += value.Size
@@ -239,7 +244,7 @@ func (c *Coordinator) Export(ctx context.Context, id string) (*tempfiles.File, S
 	if value.Status != StatusVerified || len(value.Parts) == 0 {
 		return nil, Set{}, ErrIncomplete
 	}
-	if _, err := c.setDirectory(id); err != nil {
+	if err := c.verifyInventory(value); err != nil {
 		return nil, Set{}, err
 	}
 	parts := append([]Part(nil), value.Parts...)

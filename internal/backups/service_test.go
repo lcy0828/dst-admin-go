@@ -464,3 +464,27 @@ func TestExistingPoliciesUseConfiguredConsistencyExecutor(t *testing.T) {
 	}
 	t.Fatal("scheduled backup did not finish")
 }
+
+func TestMachinePackagingKeepsLegacyArchivesUntilNextCleanup(t *testing.T) {
+	service, _, _, _ := newBackupService(t)
+	roomID := rooms.EncodeID("room")
+	archive, err := service.Create(t.Context(), roomID, "first", KindSnapshot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.Create(t.Context(), roomID, "second", KindSnapshot, ""); err != nil {
+		t.Fatal(err)
+	}
+	packing := true
+	service.ConfigureArchiveInUse(func() bool { return packing })
+	if _, err := service.Delete(archive.ID); !errors.Is(err, ErrArchiveInUse) {
+		t.Fatalf("removed a required ZIP: %v", err)
+	}
+	if _, n, err := service.PruneSnapshots(t.Context(), roomID, 1); err != nil || n != 0 {
+		t.Fatalf("removed %d legacy ZIPs while packing: %v", n, err)
+	}
+	packing = false
+	if _, n, err := service.PruneSnapshots(t.Context(), roomID, 1); err != nil || n != 1 {
+		t.Fatalf("pruning did not resume: %d / %v", n, err)
+	}
+}

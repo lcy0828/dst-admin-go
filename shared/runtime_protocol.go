@@ -8,6 +8,7 @@ const (
 	MaximumRuntimeCommandDocumentBytes = 16 * 1024
 	MaximumRuntimeModOverridesBytes    = 4 * 1024 * 1024
 	MaxChunkBytes                      = 256 * 1024
+	BackupChunkIDPrefix                = "CMDX-"
 )
 
 type RuntimeAction string
@@ -38,6 +39,9 @@ const (
 	RuntimeActionMigrationSourceFinalize RuntimeAction = "runtime.migration.source.finalize"
 	RuntimeActionMigrationSourceRollback RuntimeAction = "runtime.migration.source.rollback"
 	RuntimeActionMigrationSourceComplete RuntimeAction = "runtime.migration.source.complete"
+	RuntimeVaultCapability                             = "runtime.backup-vault.v1"
+	RuntimeActionVaultWrite              RuntimeAction = "runtime.backup-vault.write"
+	RuntimeActionVaultRead               RuntimeAction = "runtime.backup-vault.read"
 	RuntimeActionBackupStage             RuntimeAction = "runtime.backup.stage"
 	RuntimeActionBackupRead              RuntimeAction = "runtime.backup.read"
 	RuntimeActionBackupRelease           RuntimeAction = "runtime.backup.release"
@@ -870,7 +874,7 @@ func IsRuntimeAction(value RuntimeAction) bool {
 		RuntimeActionMigrationTargetRollback, RuntimeActionMigrationTargetComplete,
 		RuntimeActionMigrationSourceFinalize, RuntimeActionMigrationSourceRollback, RuntimeActionMigrationSourceComplete:
 		return true
-	case RuntimeActionBackupStage, RuntimeActionBackupRead, RuntimeActionBackupRelease,
+	case RuntimeActionVaultRead, RuntimeActionVaultWrite, RuntimeActionBackupStage, RuntimeActionBackupRead, RuntimeActionBackupRelease,
 		RuntimeActionRestoreBegin, RuntimeActionRestoreWrite, RuntimeActionRestorePrepare,
 		RuntimeActionRestorePublish, RuntimeActionRestoreRollback, RuntimeActionRestoreComplete:
 		return true
@@ -908,7 +912,7 @@ func RuntimeActionMutates(value RuntimeAction) bool {
 		RuntimeActionMigrationTargetRollback, RuntimeActionMigrationTargetComplete,
 		RuntimeActionMigrationSourceFinalize, RuntimeActionMigrationSourceRollback, RuntimeActionMigrationSourceComplete:
 		return true
-	case RuntimeActionBackupStage, RuntimeActionBackupRelease,
+	case RuntimeActionVaultWrite, RuntimeActionBackupStage, RuntimeActionBackupRelease,
 		RuntimeActionRestoreBegin, RuntimeActionRestoreWrite, RuntimeActionRestorePrepare,
 		RuntimeActionRestorePublish, RuntimeActionRestoreRollback, RuntimeActionRestoreComplete:
 		return true

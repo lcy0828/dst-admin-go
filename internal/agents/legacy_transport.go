@@ -183,7 +183,13 @@ func (t *LegacyTransport) ExecuteRuntime(ctx context.Context, agentID string, re
 	if server == nil {
 		return RuntimeExecutionResult{}, ErrUnavailable
 	}
-	remoteID, err := server.SendRuntimeOperation(agentID, request, timeout)
+	if legacyserver.IsBackupChunk(request.Action) {
+		// Bound sending and waiting together, including socket contention.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout+5)*time.Second)
+		defer cancel()
+	}
+	remoteID, err := server.SendRuntimeOperationContext(ctx, agentID, request, timeout)
 	if err != nil {
 		return RuntimeExecutionResult{}, err
 	}

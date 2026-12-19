@@ -104,6 +104,10 @@ Releases provide `dst-admin-agent-update-<platform>.tar.gz` and its `.sha256`, c
 
 Updates live beside the Agent configuration in `software-updates/`, or `/var/lib/dst-admin-agent/software-updates` in Docker. Override this with `DST_ADMIN_AGENT_UPDATE_DIR` if needed. Preserve its writable, executable data mount. An older Agent requires one package or image upgrade to obtain the launcher before page updates become available. `-version` retains the Agent protocol version used for compatibility; `-build-info` reports the official release build shown in the panel.
 
+## Moving to another host
+
+See [offsite backups and room copies](automation.en.md#offsite-backups-and-room-copies) and [machine recovery](machine-recovery.en.md).
+
 ## Full upgrade and rollback
 
 1. Save and stop affected rooms through the panel, then verify process exit. Stopping a native management service or Agent alone does not stop game worlds.

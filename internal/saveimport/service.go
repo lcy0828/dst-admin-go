@@ -181,6 +181,16 @@ func (s *Service) CheckUploadSpace(size int64, includeMultipartCopy bool) error 
 }
 
 func (s *Service) UploadWithSize(ctx context.Context, name, sourceName string, input io.Reader, sizeHint int64) (Session, error) {
+	return s.upload(ctx, name, sourceName, input, sizeHint, false)
+}
+
+// UploadForNewRoom persists the restriction with the session. Later requests
+// cannot turn a copy into an overwrite, even after a controller restart.
+func (s *Service) UploadForNewRoom(ctx context.Context, name string, input io.Reader, size int64) (Session, error) {
+	return s.upload(ctx, name, "room.zip", input, size, true)
+}
+
+func (s *Service) upload(ctx context.Context, name, sourceName string, input io.Reader, sizeHint int64, newRoomOnly bool) (Session, error) {
 	if err := s.CheckUploadSpace(sizeHint, false); err != nil {
 		return Session{}, err
 	}
@@ -223,7 +233,7 @@ func (s *Service) UploadWithSize(ctx context.Context, name, sourceName string, i
 	}
 	now := s.now().UTC()
 	value, err := s.store.Create(importRecord{
-		ID: id, Name: name, SourceName: sourceName, ArtifactName: artifactName,
+		NewRoomOnly: newRoomOnly, ID: id, Name: name, SourceName: sourceName, ArtifactName: artifactName,
 		Status: string(StatusUploaded), Size: written, CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil {

@@ -111,6 +111,10 @@ Compose 默认允许写入容器根文件系统。需要只读部署时可设置
 
 更新目录默认位于 Agent 配置旁的 `software-updates/`，Docker 默认 `/var/lib/dst-admin-agent/software-updates`；可用 `DST_ADMIN_AGENT_UPDATE_DIR` 指定。该目录必须可写、可执行，并保留原有数据挂载。旧 Agent 首次接入需要升级一次安装包或镜像，获得启动器；之后通过页面更新。`-version` 显示兼容性使用的 Agent 协议版本，`-build-info` 显示发行版构建信息，页面以发行版为准。
 
+## 换机与系统重装
+
+请参阅[异地备份与房间副本](automation.md#异地备份与房间副本)和[整机恢复步骤](machine-recovery.md)。
+
 ## 完整升级与回滚
 
 1. 在页面正常保存并停止受影响房间，确认进程退出。停止 native 管理服务或 Agent 本身不等于停止游戏。

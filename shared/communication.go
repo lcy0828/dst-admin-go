@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -56,6 +57,38 @@ func (s *SecureConnection) SetTimeout(timeout time.Duration) {
 
 // SendEncrypted 发送加密消息
 func (s *SecureConnection) SendEncrypted(msg *Message) error {
+	return s.SendEncryptedContext(context.Background(), msg)
+}
+
+// LockForTransfer waits for the shared gateway or socket without leaving a
+// goroutine behind that could send a canceled chunk later.
+func LockForTransfer(ctx context.Context, tryLock func() bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if tryLock() {
+		return nil
+	}
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if tryLock() {
+				return nil
+			}
+		}
+	}
+}
+
+// SendEncryptedContext bounds backup chunk writes with the transfer deadline.
+// Ordinary messages keep the original socket and locking behavior.
+func (s *SecureConnection) SendEncryptedContext(ctx context.Context, msg *Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	msgBytes, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -67,7 +100,14 @@ func (s *SecureConnection) SendEncrypted(msg *Message) error {
 		return err
 	}
 
-	s.writeMutex.Lock()
+	deadline, bounded := ctx.Deadline()
+	if bounded {
+		if err := LockForTransfer(ctx, s.writeMutex.TryLock); err != nil {
+			return err
+		}
+	} else {
+		s.writeMutex.Lock()
+	}
 	defer s.writeMutex.Unlock()
 
 	s.closedMutex.Lock()
@@ -77,7 +117,21 @@ func (s *SecureConnection) SendEncrypted(msg *Message) error {
 	}
 	s.closedMutex.Unlock()
 
-	return s.conn.WriteMessage(websocket.BinaryMessage, encrypted)
+	if bounded {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.conn.SetWriteDeadline(deadline); err != nil {
+			return err
+		}
+		defer s.conn.SetWriteDeadline(time.Time{})
+	}
+	err = s.conn.WriteMessage(websocket.BinaryMessage, encrypted)
+	if bounded && err != nil {
+		// Gorilla cannot resume a partially written WebSocket frame.
+		_ = s.Close()
+	}
+	return err
 }
 
 // ReadEncrypted 读取加密消息
