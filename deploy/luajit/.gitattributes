@@ -1,0 +1,3 @@
+# Preserve the bytes hashed in dst_admin_build.json. Unified diff context
+# prefixes a space to every source line, including blank and tabbed lines.
+*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

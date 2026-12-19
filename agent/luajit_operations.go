@@ -149,7 +149,12 @@ func (a *Agent) receiveLuaJITPackage(ctx context.Context, store *luajit.Store, p
 	}
 	defer f.Close()
 	release, err := store.Save(ctx, f, p.Release.SHA256)
-	if err == nil && release != *p.Release {
+	// Different controller and Agent versions may bundle different releases.
+	// Keep the Agent's digest-derived display channel and verify every other
+	// field against the controller's selection.
+	expected := *p.Release
+	expected.Channel = release.Channel
+	if err == nil && release != expected {
 		return release, luajit.ErrInvalidPackage
 	}
 	return release, err

@@ -2,13 +2,19 @@ package luajit
 
 import (
 	"context"
+	"crypto/sha256"
 	"debug/elf"
+	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	lua "github.com/yuin/gopher-lua"
 )
 
 // Check the shipped binaries on every CI platform. An Ubuntu-built dependency
@@ -31,6 +37,10 @@ func TestBundledLinuxABIBaseline(t *testing.T) {
 			root := t.TempDir()
 			if _, err := unpack(context.Background(), archive, root); err != nil {
 				t.Fatal(err)
+			}
+			checkBuildSource(t, root, pkg)
+			if pkg.Release.Channel == "preview" {
+				checkNetworkPluginWorldGen(t, root)
 			}
 			count := 0
 			err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -74,6 +84,88 @@ func TestBundledLinuxABIBaseline(t *testing.T) {
 				t.Fatal("bundle contains no shared libraries")
 			}
 		})
+	}
+}
+
+// Run only the bundled network plugin, with the strict globals that DST uses
+// before TheNet exists. The same entry must still work in a running world.
+func checkNetworkPluginWorldGen(t *testing.T, root string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	state := lua.NewState(lua.Options{SkipOpenLibs: true})
+	defer state.Close()
+	state.SetContext(ctx)
+	lua.OpenBase(state)
+	entry, err := state.LoadFile(filepath.Join(root, "plugins", "plugin_network_stats", "modmain.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.SetGlobal("plugin", entry)
+	if err := state.DoString(`
+local globals = setmetatable({}, {__index = function(_, name) error("undeclared: " .. name) end})
+local env = {GLOBAL=globals, rawget=rawget, type=type, getmetatable=getmetatable}
+setfenv(plugin, setmetatable(env, {__index=globals}))
+local ctx = {services={get=function(_, name)
+    assert(name == "DS_LUAJIT_net_client_ping")
+    return function(id) return id == "fixture" and 35 or -1 end
+end}}
+plugin(ctx)
+assert(rawget(globals, "TheNet") == nil)
+local net = setmetatable({}, {__index={}})
+rawset(globals, "TheNet", net)
+plugin(ctx)
+assert(net:GetClientPing("fixture") == 35)
+assert(net:GetClientPing("unknown") == -1)
+assert(net:GetClientPing(nil) == -1)
+`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A preview and a stable package may be built from different upstream trees
+// even if they eventually carry the same version number.
+func checkBuildSource(t *testing.T, root string, pkg bundledPackage) {
+	t.Helper()
+	read := func(name string) []byte {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	recipe := filepath.Join("..", "..", "deploy", "luajit")
+	pins := recipe
+	if pkg.Release.Channel == "preview" {
+		pins = filepath.Join(recipe, "preview")
+	}
+	var source struct {
+		Commit, UpstreamTag, Revision, Version, LuajitCommit, VcpkgCommit, FridaCommit, FridaDevkitSHA256 string
+	}
+	var build struct {
+		UpstreamCommit, UpstreamTag, Revision, Version, LuajitCommit, VcpkgCommit, FridaCommit, FridaDevkitSHA256 string
+		Distribution                                                                                              string
+		Patches                                                                                                   map[string]string
+	}
+	if err := json.Unmarshal(read(filepath.Join(pins, "source.json")), &source); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(read(filepath.Join(root, "dst_admin_build.json")), &build); err != nil {
+		t.Fatal(err)
+	}
+	if source.Commit != build.UpstreamCommit || source.UpstreamTag != build.UpstreamTag ||
+		source.LuajitCommit != build.LuajitCommit || source.VcpkgCommit != build.VcpkgCommit ||
+		source.FridaCommit != build.FridaCommit || source.FridaDevkitSHA256 != build.FridaDevkitSHA256 ||
+		source.Version != build.Version || build.Version != pkg.Release.Version ||
+		source.Revision != build.Revision || build.Revision != pkg.Release.Revision ||
+		build.Distribution != pkg.Release.Channel ||
+		(strings.HasPrefix(build.UpstreamTag, "preview-") != (pkg.Release.Channel == "preview")) {
+		t.Fatalf("source, build and release metadata disagree for %s", pkg.File)
+	}
+	for _, file := range []string{filepath.Join(pins, "debian12.patch"), filepath.Join(recipe, "luajit-source-date.patch")} {
+		if build.Patches[filepath.Base(file)] != fmt.Sprintf("%x", sha256.Sum256(read(file))) {
+			t.Errorf("rebuild %s with %s", pkg.File, file)
+		}
 	}
 }
 

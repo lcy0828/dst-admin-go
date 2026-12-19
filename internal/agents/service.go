@@ -328,16 +328,20 @@ func (s *Service) localRuntimeTarget() RuntimeTarget {
 		status = RuntimeStatusReady
 	}
 	hostname, _ := os.Hostname()
-	performance := runtimeperformance.Inspect(runtimeperformance.Options{
-		ServerPath: config.ServerPath, ServerMode: config.ServerMode, WorkshopContentPath: config.WorkshopContentPath,
-		Platform: runtime.GOOS, Architecture: runtime.GOARCH,
-	})
-	installations := make([]RuntimeInstallation, 0, len(configs))
-	for _, installation := range configs {
-		installationPerformance := runtimeperformance.Inspect(runtimeperformance.Options{
-			ServerPath: installation.ServerPath, ServerMode: installation.ServerMode, WorkshopContentPath: installation.WorkshopContentPath,
+	inspect := func(c RuntimeConfig) shared.RuntimePerformanceReport {
+		return runtimeperformance.Inspect(runtimeperformance.Options{
+			ServerPath: c.ServerPath, ServerMode: c.ServerMode, WorkshopContentPath: c.WorkshopContentPath,
 			Platform: runtime.GOOS, Architecture: runtime.GOARCH,
 		})
+	}
+	performance := inspect(config)
+	installations := make([]RuntimeInstallation, 0, len(configs))
+	for _, installation := range configs {
+		// Read the default installation's plugin files once per inventory.
+		installationPerformance := performance
+		if installation.InstallationID != defaultID {
+			installationPerformance = inspect(installation)
+		}
 		installations = append(installations, RuntimeInstallation{
 			ID: installation.InstallationID, Driver: "native", SavePath: installation.SavePath,
 			ServerPath: installation.ServerPath, SteamCMDPath: installation.SteamCMDPath, UGCPath: installation.UGCPath,
@@ -402,6 +406,7 @@ func localRuntimeCapabilities() []string {
 		return capabilities
 	}
 	return append(capabilities,
+		shared.LuaJITPluginManifestsCapability,
 		"runtime.mods.local-link.v1", shared.LocalModCapability,
 		"shard.control.v1", "shard.control.v2", "shard.runtime-mode.v1", "shard.skip-mod-update.v1", "runtime.driver.v2", "runtime.console.v2",
 		"runtime.logs.v1", "runtime.chat-history.v1", "runtime.artifacts.v1", "runtime.worldstate.read.v1", "runtime.entity-artwork.v1", shared.PlayerInventoryCapability, "runtime.migration.v1", "runtime.migration.peer.v1",

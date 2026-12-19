@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 //go:embed packages/*
@@ -30,7 +31,7 @@ type bundledPackage struct {
 	Release shared.LuaJITRelease `json:"release"`
 }
 
-func bundledPackages() ([]bundledPackage, error) {
+var bundledPackages = sync.OnceValues(func() ([]bundledPackage, error) {
 	data, err := bundled.ReadFile("packages/manifest.json")
 	if err != nil {
 		return nil, err
@@ -38,6 +39,24 @@ func bundledPackages() ([]bundledPackage, error) {
 	var packages []bundledPackage
 	err = json.Unmarshal(data, &packages)
 	return packages, err
+})
+
+// Channel selection drives the default on older panels. Trust only exact
+// matches with our embedded packages, never a ZIP's self-reported channel
+// or the channel saved by a previous controller or Agent.
+func bundledChannel(r shared.LuaJITRelease) string {
+	packages, err := bundledPackages()
+	if err != nil {
+		return ""
+	}
+	for _, p := range packages {
+		b := p.Release
+		if r.ID == b.ID && r.SHA256 == b.SHA256 && r.Size == b.Size &&
+			r.OS == b.OS && r.Arch == b.Arch && r.Version == b.Version {
+			return b.Channel
+		}
+	}
+	return ""
 }
 func (s *Store) Available() ([]shared.LuaJITRelease, error) {
 	releases, err := s.List()
@@ -69,7 +88,7 @@ func (s *Store) EnsureAvailable(ctx context.Context, id string) (shared.LuaJITRe
 	s.seedMu.Lock()
 	defer s.seedMu.Unlock()
 	if release, err := s.Get(id); err == nil {
-		if _, err = os.Stat(filepath.Join(s.root, id+".zip")); err == nil {
+		if info, e := os.Lstat(filepath.Join(s.root, id+".zip")); e == nil && info.Mode().IsRegular() && info.Size() == release.Size {
 			return release, nil
 		}
 	}

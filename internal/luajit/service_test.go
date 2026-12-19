@@ -1,6 +1,7 @@
 package luajit
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"strings"
@@ -141,11 +142,97 @@ func TestControllerTransferRequiresExplicitSource(t *testing.T) {
 		t.Fatal("completed transfer grant was retained")
 	}
 }
+
+func TestLegacyAgentRelayRestoresOnlyTheWireChannel(t *testing.T) {
+	for _, legacy := range []bool{true, false} {
+		s, targets := nodeService(t)
+		if !legacy {
+			targets.target.Capabilities = append(targets.target.Capabilities, shared.LuaJITPluginManifestsCapability)
+		}
+		pkg := fixtureArchive(t, func(files map[string][]byte) {
+			files["modinfo.lua"] = []byte("version = '3.3.2'")
+			files["dst_admin_build.json"] = []byte(`{"distribution":"compatibility","revision":"201ea9b-debian12"}`)
+		})
+		r, err := s.transfers.Save(t.Context(), bytes.NewReader(pkg), "")
+		if err != nil || r.Channel != "" {
+			t.Fatalf("historical release appeared as bundled: %+v %v", r, err)
+		}
+		cacheWithChannel(t, s.transfers, r, "compatibility")
+		job, err := s.SubmitInstall("agent:node", "second", r.ID, "controller")
+		if err != nil {
+			t.Fatal(err)
+		}
+		finishLuaJITJob(t, s, job)
+		request := <-targets.requests
+		expected := r
+		if legacy {
+			expected.Channel = "compatibility"
+		}
+		if request.LuaJIT.Release == nil || *request.LuaJIT.Release != expected {
+			t.Fatalf("legacy=%v transfer metadata: %+v", legacy, request.LuaJIT.Release)
+		}
+		catalog, err := s.Catalog("agent:node")
+		if err != nil || len(catalog.Transfers) != 1 || catalog.Transfers[0] != r || catalog.Installations[0].SupportsPluginManifests == legacy {
+			t.Fatalf("legacy=%v catalog changed: %+v %v", legacy, catalog, err)
+		}
+	}
+}
+
+func TestManifestPackageRequiresAgentSupportBeforeDispatch(t *testing.T) {
+	s, targets := nodeService(t)
+	pkg := previewArchive(t, nil)
+	r, err := s.transfers.Save(t.Context(), bytes.NewReader(pkg), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpgrade := func(err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "升级该机器的 Agent") || len(targets.requests) != 0 || len(s.transfers.grants) != 0 {
+			t.Fatalf("missing early upgrade warning: %v", err)
+		}
+	}
+	_, err = s.SubmitInstall("agent:node", "second", r.ID, "controller")
+	requireUpgrade(err)
+	packages, err := bundledPackages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range packages {
+		if shared.LuaJITUsesPluginManifests(p.Release.Version) {
+			_, err = s.SubmitInstall("agent:node", "second", p.Release.ID, "runtime")
+			requireUpgrade(err)
+			_, err = s.ImportURL("agent:node", "second", "https://packages.invalid/runtime.zip", p.Release.SHA256)
+			requireUpgrade(err)
+		}
+	}
+	targets.target.Capabilities = append(targets.target.Capabilities, shared.LuaJITPluginManifestsCapability)
+	job, err := s.SubmitInstall("agent:node", "second", r.ID, "controller")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishLuaJITJob(t, s, job)
+	if request := <-targets.requests; request.LuaJIT.Release == nil || *request.LuaJIT.Release != r {
+		t.Fatalf("manifest package not delivered: %+v", request.LuaJIT)
+	}
+}
+
+func TestLocalInspectionUsesOnlyCurrentInventory(t *testing.T) {
+	s, targets := nodeService(t)
+	targets.target.ID = "local"
+	for _, version := range []string{"3.4.3", "3.7.0", "3.4.3"} {
+		targets.target.Installations[0].Performance = &shared.RuntimePerformanceReport{PackageVersion: version}
+		item, err := s.Inspect(t.Context(), "local", "second")
+		if err != nil || item.Performance == nil || item.Performance.PackageVersion != version {
+			t.Fatalf("expected fresh local report for %s, got %+v, %v", version, item.Performance, err)
+		}
+	}
+}
+
 func TestCatalogReadDoesNotMaterializeBundledPackage(t *testing.T) {
 	s, targets := nodeService(t)
 	targets.target.ID = "local"
 	catalog, err := s.Catalog("local")
-	if err != nil || len(catalog.Installations) != 1 || len(catalog.Installations[0].Releases) == 0 || len(catalog.Transfers) != 0 {
+	if err != nil || len(catalog.Installations) != 1 || !catalog.Installations[0].SupportsPluginManifests || len(catalog.Installations[0].Releases) == 0 || len(catalog.Transfers) != 0 {
 		t.Fatalf("catalog: %+v %v", catalog, err)
 	}
 	files, err := os.ReadDir(s.runtimeStore.root)

@@ -3,24 +3,30 @@
 [简体中文（默认）](luajit-installation.md) | **English**
 
 Choose a version under **Game server management → LuaJIT2 acceleration** and install it.
-The list distinguishes upstream releases, compatibility builds, and imported packages. A compatibility build is selected by default when available; you can choose an upstream release or imported package instead.
+New installations default to the stable compatibility build. You can also choose a preview, an upstream release or an imported package.
 By default, the selected Agent or local Runtime manages versions, downloads, caching, validation, and installation. The Controller dispatches jobs and displays progress.
 The local Runtime uses an in-process installer; it does not start or connect to an extra local Agent.
 
-The bundled compatibility build is **3.4.3 (`4aed5dc-debian12`)**, rebuilt on Debian 12
-from the source of the official stable upstream release **v3.4.3** for the default images. See [package provenance,
-patches and licenses](../internal/luajit/packages/README.md).
-To upgrade, update the management service or the corresponding Agent, stop every
-world sharing that game installation, and install the new compatibility build
-from this page. Existing installations are not replaced in the background.
+Both bundled versions target the default Debian 12 images. See [package provenance, patches and licenses](../internal/luajit/packages/README.md).
 
-**Check upstream updates** asks the current node to read GitHub metadata and SHA-256 for the latest stable Linux package.
+| Version | When to use it |
+| --- | --- |
+| 3.4.3 stable compatibility build | Recommended for normal use. Based on upstream v3.4.3 |
+| 3.7.0 preview | Opt in to test the upstream preview at `1593577`. Check mods and saves in a test room first |
+
+Update the panel and any Agent hosting the selected installation. Older Agents do not recognize the new plugin layout.
+Back up your saves and stop all worlds sharing the installation. Select **3.7.0 preview** and click **Install preview**.
+Start the worlds and check that saves load and players can connect. To return to stable, stop those worlds again,
+select **3.4.3** and click **Switch back to stable**. Changing the package does not rewind game progress.
+Updating the panel or refreshing the list does not replace the installed package.
+
+**Check updates** asks the current node to read GitHub metadata and SHA-256 for the latest stable Linux package.
 It does not download, install, or start background polling. Installation then downloads and verifies the selected version on that node.
 Future upstream releases can be followed directly while the package layout and VM interface remain compatible, without adding a private capability file.
 Changes to package structure, removed interfaces, or higher system requirements can still require adaptation or a suitable compatibility build.
 
 You can also supply an HTTPS URL and SHA-256, then choose to download on the runtime node.
-The Controller transfers a package only when you explicitly upload a ZIP and choose **Transfer from Controller / Transfer and install**. The receiving node stores it in its cache.
+To transfer a ZIP from the Controller, upload it, select **Controller transfer**, choose the version and click the installation button. The receiving node stores the package in its cache.
 Offline nodes and download failures produce explicit errors; they do not automatically use the Controller or another node instead.
 
 Stop all worlds sharing the DST installation before installing. The room/world action menu then offers Game Lua, LuaJIT, or experimental generational GC in advanced settings.
@@ -28,7 +34,7 @@ Startup uses only upstream `-lua_vm_type=game|jit|jit_gen`. JIT compilation foll
 Ordinary startup does not download, repair, or replace resources. If a SteamCMD update overwrites the launcher, reinstall/repair LuaJIT.
 
 Ordinary **Start** uses each world's last successful mode; a new world without history uses Game Lua.
-**Restart** preserves each running world's actual mode, including mixed selections. Use **Choose runtime and start** or **Change runtime and restart** to switch explicitly. Successful choices survive management-service restarts. The world status shows the actual mode; an installed LuaJIT package only means the option is available.
+**Restart** preserves each running world's launch mode, including mixed selections. Use **Choose runtime and start** or **Change runtime and restart** to switch explicitly. Successful choices survive management-service restarts. The world status shows the launch mode. An installed LuaJIT package only means the option is available.
 
 For MCP/OpenAPI start and restart, omit `runtimeMode` to inherit, or explicitly use `game`, `luajit`, or `arena-gc`. Scheduled start/restart actions accept the same optional `parameters.runtimeMode`; existing tasks inherit when it is absent. Remembering a mode does not pin the package version. Unknown modes, offline nodes, and incompatible packages produce clear errors; ordinary Stop remains available.
 
@@ -60,7 +66,8 @@ The UI requests only the selected node's list and polls progress only while a jo
 
 API: `GET /runtime-targets/luajit` returns `installations` and optional `transfers`.
 `GET /runtime-targets/luajit/status?targetId=…&installationId=…` reads the selected installation.
-Only adding `refreshUpstream=true` causes that node to query GitHub. Package metadata can include `channel` (`upstream` / `compatibility`) and `sourceUrl`.
+Only adding `refreshUpstream=true` causes that node to query GitHub. Package metadata can include `channel` (`upstream`, `compatibility` or `preview`) and `sourceUrl`.
+Other imported packages may have no channel. The installation field `supportsPluginManifests` indicates support for the per-plugin layout used since 3.6.0.
 Downloads supply `targetId + installationId + url + sha256`; installation supplies `targetId + installationId + releaseId`.
 `source` defaults to `runtime`; only explicit `controller` requests transfer a package.
 
@@ -72,15 +79,18 @@ Compatibility depends on architecture, the dynamic loader, GLIBC/GLIBCXX/CXXABI,
 
 Upstream packages need no extra launch-mode declaration or private launch switch. Verify game startup after updates. A game update may replace LuaJIT files; reinstall when the page reports this. See [bundled package provenance and licenses](../internal/luajit/packages/README.md).
 
-The 3.4.3 compatibility build passes upstream automated tests and the system-library
-baseline check on Debian 12 / Linux x64. The earlier 3.3.2 build was validated in game
-with DST **759671**, covering Master + Caves, new worlds and save reloads, sustained
-operation in all three VM modes, telemetry and console receipts; that in-game
-validation has not yet been repeated for 3.4.3. Generational GC remains experimental;
-third-party mods are not exhaustively tested. Upstream's optional `network.stats`
-client RTT probe disables itself when its signature does not match this game
-version, so it cannot supply player RTT then. Existing world and player telemetry
-remain available.
+Both bundled builds pass the Debian 12 system-library checks. Tests of the 3.7.0 preview
+with DST **768736** in a Linux x64 virtual machine covered offline Master startup,
+world generation, console queries and clean shutdown. They did not cover linked Caves,
+live players, existing save reloads or third-party mods. Generational GC remains experimental.
+The earlier Master and Caves, save reload and sustained running tests on DST **759671**
+apply only to 3.3.2.
+
+**Containers using Rosetta translation on Apple silicon are unsupported.** DST can start
+without activating LuaJIT on both 3.4.3 and 3.7.0 in that environment. The panel reads
+the runtime mode from launch arguments. If the logs show `can't find luamodule base address`,
+use a Linux x64 environment. The optional upstream client RTT probe disables itself
+when it cannot recognize the game build. No latency can be inferred in that case.
 
 ## Downloads and proxies
 

@@ -1,6 +1,7 @@
 package luajit
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -120,7 +121,7 @@ func Install(ctx context.Context, o Options, release shared.LuaJITRelease, archi
 	if !o.Supported() || release.OS != "linux" || release.Arch != "amd64" {
 		return report, ErrUnsupported
 	}
-	if !packageID.MatchString(release.SHA256) || release.Size <= 0 || release.Size > MaxPackageBytes {
+	if !packageID.MatchString(release.SHA256) || release.ID != release.SHA256 || release.Size <= 0 || release.Size > MaxPackageBytes {
 		return report, ErrInvalidPackage
 	}
 	layout, ok := dstserver.Resolve(o.ServerPath, o.ServerMode)
@@ -154,9 +155,9 @@ func Install(ctx context.Context, o Options, release shared.LuaJITRelease, archi
 	if err != nil {
 		return report, err
 	}
+	defer f.Close()
 	h := sha256.New()
 	n, copyErr := io.Copy(h, io.LimitReader(f, MaxPackageBytes+1))
-	f.Close()
 	if copyErr != nil {
 		return report, copyErr
 	}
@@ -172,7 +173,13 @@ func Install(ctx context.Context, o Options, release shared.LuaJITRelease, archi
 	if err = os.Mkdir(packageRoot, 0750); err != nil {
 		return report, err
 	}
-	version, err := unpack(ctx, archive, packageRoot)
+	// Read the same open file that passed the checksum, even if a concurrent
+	// cache import replaces its directory entry before extraction.
+	z, err := zip.NewReader(f, n)
+	if err != nil {
+		return report, fmt.Errorf("%w: %v", ErrInvalidPackage, err)
+	}
+	version, err := unpackReader(ctx, z, packageRoot)
 	if err != nil {
 		return report, err
 	}

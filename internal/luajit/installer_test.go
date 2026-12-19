@@ -38,6 +38,7 @@ func fixtureArchive(t *testing.T, modify func(map[string][]byte)) []byte {
 		files[name] = []byte("return {}\n")
 	}
 	files["modinfo.lua"] = []byte("version = \"3.0.0\"\n")
+	files["plugins/init.lua"] = []byte("return {}\n")
 	files["dst_admin_runtime_modes.v1"] = []byte("DontStarveLuaJIT2 runtime mode contract v1\n-lua_vm_type=game|jit|jit_gen\n-luajit_enabled_jit=true|false\n")
 	for _, name := range []string{"libInjector.so", "bin64/linux/lib64/libInjector.so", "plugins/plugin_core_vm/plugin_core_vm.so", "deps/liblua51DS.so"} {
 		files[name] = fixtureELF()
@@ -249,20 +250,32 @@ type fixtureTargets struct {
 	values       []agents.RuntimeTarget
 	called       string
 	installation string
+	releases     []shared.LuaJITRelease
 }
 
 func (f *fixtureTargets) RuntimeTargets() ([]agents.RuntimeTarget, error) { return f.values, nil }
 func (f *fixtureTargets) ExecuteRuntime(_ context.Context, target string, r shared.RuntimeOperationRequest, _ int) (agents.RuntimeExecutionResult, error) {
 	f.called, f.installation = target, r.InstallationID
-	return agents.RuntimeExecutionResult{Result: shared.RuntimeOperationResult{LuaJIT: &shared.RuntimePerformanceReport{PackageVersion: "3.0.0"}}}, nil
+	return agents.RuntimeExecutionResult{Result: shared.RuntimeOperationResult{LuaJIT: &shared.RuntimePerformanceReport{PackageVersion: "3.0.0"}, LuaJITReleases: f.releases}}, nil
 }
 func TestInspectionUsesExactRemoteInstallationAndNeverLocalFallback(t *testing.T) {
 	store, _, _ := fixtureStore(t)
 	targets := &fixtureTargets{values: []agents.RuntimeTarget{{ID: "agent:node", OS: "linux", Arch: "amd64", Online: true, Capabilities: []string{"runtime.luajit.v2"}, Installations: []agents.RuntimeInstallation{{ID: "first", ServerMode: "64"}, {ID: "second", ServerMode: "64"}}}}}
+	releases, err := store.Available()
+	if err != nil || len(releases) < 2 {
+		t.Fatalf("releases: %+v %v", releases, err)
+	}
+	// Older Agents can report channel metadata copied from a custom archive.
+	fake := releases[1]
+	fake.ID, fake.SHA256, fake.Version = strings.Repeat("a", 64), strings.Repeat("a", 64), "9.9.9"
+	targets.releases = append([]shared.LuaJITRelease{fake}, releases...)
 	s := NewService(store, store, targets, nil, nil)
 	value, err := s.Inspect(context.Background(), "agent:node", "second")
 	if err != nil || value.InstallationID != "second" || targets.called != "agent:node" || targets.installation != "second" {
 		t.Fatalf("wrong target %+v, %v", value, err)
+	}
+	if len(value.Releases) < 3 || value.Releases[1] != releases[1] || value.Releases[2].Channel != "" {
+		t.Fatalf("old Agent archive displaced bundled compatibility build: %+v", value.Releases)
 	}
 	targets.called = ""
 	if _, err := s.Inspect(context.Background(), "agent:missing", "second"); !errors.Is(err, agents.ErrRuntimeInstallationNotRegistered) {
@@ -285,14 +298,30 @@ func TestBundledReleaseIsInstallable(t *testing.T) {
 	if err != nil || len(releases) == 0 {
 		t.Fatalf("build must include a usable package: %v", err)
 	}
-	o, _ := fixtureInstallation(t, true)
-	archive, err := s.Path(releases[0].ID)
-	if err != nil {
-		t.Fatal(err)
+	if releases[0].Channel != "compatibility" {
+		t.Fatalf("first cached bundle must remain a compatibility build: %+v", releases[0])
 	}
-	report, err := Install(context.Background(), o, releases[0], archive)
-	if err != nil || !report.CanEnable || report.PackageVersion != releases[0].Version {
-		t.Fatalf("bundled package rejected: %+v, %v", report, err)
+	o, _ := fixtureInstallation(t, true)
+	for _, release := range releases {
+		cacheWithChannel(t, s, release, "")
+		if got, err := s.EnsureAvailable(t.Context(), release.ID); err != nil || got != release {
+			t.Fatalf("cached bundle lost channel: %+v %v", got, err)
+		}
+		archive, err := s.Path(release.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := Install(t.Context(), o, release, archive)
+		if err != nil || !report.CanEnable || report.PackageVersion != release.Version {
+			t.Fatalf("bundled package %s rejected: %+v, %v", release.Version, report, err)
+		}
+		if release.Channel == "preview" {
+			for _, old := range []string{"plugins/init.lua", "plugins/plugin_manager/plugin_manager.so"} {
+				if _, err := os.Stat(filepath.Join(o.ServerPath, "mods", "DontStarveLuaJIT2", old)); !os.IsNotExist(err) {
+					t.Fatalf("stale plugin after switching to preview: %s", old)
+				}
+			}
+		}
 	}
 }
 

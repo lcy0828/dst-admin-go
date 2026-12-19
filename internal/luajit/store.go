@@ -1,6 +1,7 @@
 package luajit
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -84,17 +86,11 @@ func (s *Store) Save(ctx context.Context, source io.Reader, expected string) (sh
 		return release, err
 	}
 	release = shared.LuaJITRelease{ID: digest, Version: version, OS: "linux", Arch: "amd64", SHA256: digest, Size: n}
-	if data, e := os.ReadFile(filepath.Join(stage, "dst_admin_build.json")); e == nil && len(data) < 4096 {
-		var provenance struct {
-			Revision     string `json:"revision"`
-			Distribution string `json:"distribution"`
-		}
-		if json.Unmarshal(data, &provenance) == nil && len(provenance.Revision) <= 64 {
-			release.Revision = provenance.Revision
-			if provenance.Distribution == "compatibility" {
-				release.Channel = "compatibility"
-			}
-		}
+	provenance := readProvenance(os.DirFS(stage), "dst_admin_build.json")
+	release.Revision = provenance.Revision
+	release.Channel = bundledChannel(release)
+	if release.Channel != "" && provenance.Distribution != release.Channel {
+		return release, ErrInvalidPackage
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -108,6 +104,52 @@ func (s *Store) Save(ctx context.Context, source io.Reader, expected string) (sh
 	err = os.Rename(filepath.Join(s.root, digest+".json.tmp"), filepath.Join(s.root, digest+".json"))
 	return release, err
 }
+
+type buildProvenance struct {
+	Revision     string `json:"revision"`
+	Distribution string `json:"distribution"`
+}
+
+func readProvenance(source fs.FS, name string) buildProvenance {
+	f, err := source.Open(name)
+	if err != nil {
+		return buildProvenance{}
+	}
+	defer f.Close()
+	var p buildProvenance
+	b, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil || len(b) >= 4096 || json.Unmarshal(b, &p) != nil || len(p.Revision) > 64 {
+		return buildProvenance{}
+	}
+	return p
+}
+
+// Legacy v2 receivers compare every field, including the distribution they
+// read from the ZIP. Reconstruct that label only in the outbound copy, never
+// in our catalog or persisted cache. This also covers pre-upgrade uploads.
+func (s *Store) legacyTransferRelease(r shared.LuaJITRelease) (shared.LuaJITRelease, error) {
+	if r.Channel != "" {
+		return r, nil
+	}
+	path, err := s.Path(r.ID)
+	if err != nil {
+		return r, err
+	}
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return r, ErrInvalidPackage
+	}
+	defer z.Close()
+	for _, name := range []string{"Mod/dst_admin_build.json", "dst_admin_build.json"} {
+		p := readProvenance(&z.Reader, name)
+		if p.Distribution == "compatibility" && p.Revision == r.Revision {
+			r.Channel = "compatibility"
+			break
+		}
+	}
+	return r, nil
+}
+
 func ValidateSource(rawURL, expected string) error {
 	u, err := url.Parse(rawURL)
 	if len(rawURL) > 4096 || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || !packageID.MatchString(strings.ToLower(expected)) {
@@ -152,6 +194,7 @@ func (s *Store) Get(id string) (shared.LuaJITRelease, error) {
 	if release.ID != id || release.SHA256 != id || release.OS != "linux" || release.Arch != "amd64" || release.Size <= 0 || release.Size > MaxPackageBytes {
 		return release, ErrInvalidPackage
 	}
+	release.Channel = bundledChannel(release)
 	return release, nil
 }
 func (s *Store) List() ([]shared.LuaJITRelease, error) {
@@ -171,14 +214,23 @@ func (s *Store) List() ([]shared.LuaJITRelease, error) {
 	return items, nil
 }
 func sortReleases(items []shared.LuaJITRelease) {
+	// Older panels select the first compatibility build and fall back to
+	// the first release. A newer preview must not displace a stable option.
+	rank := func(channel string) int {
+		switch channel {
+		case "upstream":
+			return 0
+		case "compatibility":
+			return 1
+		case "preview":
+			return 3
+		default:
+			return 2
+		}
+	}
 	sort.Slice(items, func(i, j int) bool {
-		if items[i].Channel != items[j].Channel {
-			if items[i].Channel == "upstream" {
-				return true
-			}
-			if items[j].Channel == "upstream" {
-				return false
-			}
+		if a, b := rank(items[i].Channel), rank(items[j].Channel); a != b {
+			return a < b
 		}
 		if items[i].Version != items[j].Version {
 			left, right := strings.Split(items[i].Version, "."), strings.Split(items[j].Version, ".")

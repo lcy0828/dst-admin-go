@@ -12614,7 +12614,9 @@ components:
         arch: { type: string }
         sha256: { type: string }
         size: { type: integer, minimum: 0 }
-        channel: { type: string }
+        channel:
+          type: string
+          description: Known values are compatibility (stable), preview (explicit selection only), and upstream (official stable release). Imported packages may omit this field.
         sourceUrl: { type: string }
     LuaJITReleaseEnvelope:
       type: object
@@ -12633,6 +12635,7 @@ components:
         arch: { type: string }
         online: { type: boolean }
         canInstall: { type: boolean }
+        supportsPluginManifests: { type: boolean, description: Whether this installation can handle the per-plugin manifests used by LuaJIT2 3.6.0 and later. Older controllers may omit this field. }
         reason: { type: string }
         performance: { $ref: "#/components/schemas/RuntimePerformanceReport" }
     LuaJITInstallationEnvelope:

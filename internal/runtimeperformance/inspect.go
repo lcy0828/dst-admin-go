@@ -198,7 +198,8 @@ func inspectPluginLayout(options Options, files nativeFiles, plugins pluginFiles
 		addIssue("injector_marker_invalid", true)
 	}
 	if !regularFile(files.original) || !regularFile(files.injector) || !regularFile(plugins.realInjector) ||
-		!regularFile(plugins.coreVM) || !regularFile(plugins.luaJIT) {
+		!regularFile(plugins.coreVM) || !regularFile(plugins.luaJIT) ||
+		(options.Platform == "linux" && report.PackageVersion != "" && ValidateLinuxPlugins(plugins.modRoot, report.PackageVersion) != nil) {
 		addIssue("installation_incomplete", true)
 	}
 	if !files.wrapperEnabled {

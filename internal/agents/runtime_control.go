@@ -54,6 +54,10 @@ func (s *Service) ExecuteRuntime(ctx context.Context, targetID string, request s
 	if request.Action == shared.RuntimeActionConsoleSend && request.Console != nil && request.Console.CommandDocument != nil && !containsString(agent.Capabilities, shared.RuntimeCommandDocumentCapability) {
 		return RuntimeExecutionResult{}, errors.New("Agent 不支持当前 Runtime 命令文件格式，请先升级 Agent")
 	}
+	if request.Action == shared.RuntimeActionLuaJITInstall && request.LuaJIT != nil && request.LuaJIT.Release != nil &&
+		shared.LuaJITUsesPluginManifests(request.LuaJIT.Release.Version) && !containsString(agent.Capabilities, shared.LuaJITPluginManifestsCapability) {
+		return RuntimeExecutionResult{}, errors.New("请先升级该机器的 Agent，再安装这个版本的 LuaJIT")
+	}
 	if request.Action == shared.RuntimeActionSteamLoginManage && request.GameInstallation != nil && request.GameInstallation.SteamLogin != nil && request.GameInstallation.SteamLogin.RequiresV2Capability() && !containsString(agent.Capabilities, shared.SteamLoginV2Capability) {
 		return RuntimeExecutionResult{}, errors.New("请升级该节点的 Agent 以支持仅用户名凭据复用或一次性验证码登录")
 	}

@@ -977,6 +977,27 @@ func TestRuntimeModesIntersectEverySelectedTarget(t *testing.T) {
 	if _, err := operations.RequireRuntimeMode(context.Background(), rooms.EncodeID("summer_2026"), []string{masterID, cavesID}, shared.RuntimePerformanceModeArenaGC); !errors.Is(err, ErrRuntimeModeUnavailable) {
 		t.Fatalf("arena-gc error=%v", err)
 	}
+	// A local preview must not make a split room advertise a successful
+	// version-pinned start while its remote world still uses the stable build.
+	resolver.resolvedByWorld[masterID].Target.Performance.PackageVersion = "3.7.0"
+	resolver.resolvedByWorld[cavesID].Target.Performance.PackageVersion = "3.4.3"
+	if _, err := operations.RequireRuntimeSelection(t.Context(), rooms.EncodeID("summer_2026"), []string{masterID, cavesID}, shared.RuntimePerformanceModeLuaJIT, "3.7.0"); !errors.Is(err, ErrRuntimeVersionUnavailable) {
+		t.Fatalf("mixed versions accepted: %v", err)
+	}
+	resolver.resolvedByWorld[cavesID].Target.Performance.PackageVersion = "3.7.0"
+	available, err := operations.RequireRuntimeSelection(t.Context(), rooms.EncodeID("summer_2026"), []string{masterID, cavesID}, shared.RuntimePerformanceModeLuaJIT, "3.7.0")
+	if err != nil || available.DefaultMode != shared.RuntimePerformanceModeGame {
+		t.Fatalf("installed 3.7.0 not selectable with game default: %+v %v", available, err)
+	}
+	seen := 0
+	for _, pkg := range available.Packages {
+		if pkg.Version == "3.7.0" {
+			seen++
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("installed version listed %d times", seen)
+	}
 }
 
 func TestRuntimeModesExposeIncompatibilityEvidence(t *testing.T) {

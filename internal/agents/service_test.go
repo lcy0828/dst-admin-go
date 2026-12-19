@@ -98,7 +98,7 @@ func TestRuntimeTargetsPreferLocalAndKeepRemoteConfigurationIsolated(t *testing.
 	if items[0].ID != "local" || !items[0].Default || items[0].Kind != RuntimeKindLocal || items[0].Status != RuntimeStatusReady {
 		t.Fatalf("local target=%#v", items[0])
 	}
-	if runtime.GOOS != "windows" && (!containsString(items[0].Capabilities, "runtime.game-update.v1") || !containsString(items[0].Capabilities, "shard.control.v1")) {
+	if runtime.GOOS != "windows" && (!containsString(items[0].Capabilities, "runtime.game-update.v1") || !containsString(items[0].Capabilities, "shard.control.v1") || !containsString(items[0].Capabilities, shared.LuaJITPluginManifestsCapability)) {
 		t.Fatalf("local product capabilities=%#v", items[0].Capabilities)
 	}
 	if items[1].Configured || items[1].Status != RuntimeStatusConfigurationRequired {
@@ -670,6 +670,26 @@ func TestExecuteRuntimeRejectsLegacyRuntimeCapability(t *testing.T) {
 	}
 	if _, err := service.ExecuteRuntime(context.Background(), "agent:agent-primary", request, 30); !errors.Is(err, ErrUnsupportedAction) {
 		t.Fatalf("legacy runtime capability error=%v", err)
+	}
+}
+
+func TestLuaJITManifestsCapabilityIsRecheckedAtDispatch(t *testing.T) {
+	service, _, _, transport := newAgentTestService(t)
+	transport.mu.Lock()
+	snapshot := transport.snapshots["agent-primary"]
+	snapshot.Capabilities = append(snapshot.Capabilities, "runtime.luajit.v2")
+	transport.snapshots["agent-primary"] = snapshot
+	transport.mu.Unlock()
+	req := shared.RuntimeOperationRequest{
+		Action: shared.RuntimeActionLuaJITInstall, InstallationID: "missing",
+		LuaJIT: &shared.RuntimeLuaJITRequest{Release: &shared.LuaJITRelease{Version: "3.6.0"}},
+	}
+	if _, err := service.ExecuteRuntime(t.Context(), "agent:agent-primary", req, 30); err == nil || !strings.Contains(err.Error(), "升级该机器的 Agent") {
+		t.Fatalf("legacy Agent accepted manifest package: %v", err)
+	}
+	req.LuaJIT.Release.Version = "3.5.4"
+	if _, err := service.ExecuteRuntime(t.Context(), "agent:agent-primary", req, 30); !errors.Is(err, ErrRuntimeInstallationNotRegistered) {
+		t.Fatalf("legacy layout did not reach installation validation: %v", err)
 	}
 }
 

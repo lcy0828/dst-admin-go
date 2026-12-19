@@ -1,0 +1,13 @@
+{
+  "repository": "https://github.com/fesily/DontStarveLuaJIT2.git",
+  "commit": "159357787f13fdb033e9b26ebfb48ed28b60fd35",
+  "upstreamTag": "preview-50249281685-1593577",
+  "version": "3.7.0",
+  "revision": "1593577-debian12",
+  "luajitCommit": "31f806667282f02541897b69a28424a919a010fa",
+  "vcpkgCommit": "9e593bb18ea69cc5095e012465dcd675a822ed0d",
+  "fridaCommit": "25c387ab533a73263134279d7c3a34f83758397e",
+  "fridaVersion": "17.32.1",
+  "fridaDevkitSHA256": "b6d2888b4603ef167a4fc2d8623eb55799c6740e69c73d4a6149fcf632b3919d",
+  "sourceDateEpoch": 1797578699
+}

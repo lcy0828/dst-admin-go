@@ -1,5 +1,21 @@
 package shared
 
+import (
+	"strconv"
+	"strings"
+)
+
+const LuaJITPluginManifestsCapability = "runtime.luajit.manifests.v1"
+
+// The 3.6 loader replaced plugins/init.lua with individual plugin manifests.
+func LuaJITUsesPluginManifests(version string) bool {
+	majorPart, tail, _ := strings.Cut(version, ".")
+	minorPart, _, _ := strings.Cut(tail, ".")
+	major, _ := strconv.Atoi(majorPart)
+	minor, _ := strconv.Atoi(minorPart)
+	return major > 3 || major == 3 && minor >= 6
+}
+
 // LuaJIT packages belong to the Runtime that downloads or installs them.
 type LuaJITRelease struct {
 	Channel   string `json:"channel,omitempty"`

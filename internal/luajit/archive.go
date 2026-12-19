@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"dont/internal/runtimeperformance"
 )
 
 const MaxPackageBytes int64 = 256 << 20
@@ -21,7 +23,7 @@ var ErrInvalidPackage = errors.New("LuaJIT 安装包无效")
 var versionLine = regexp.MustCompile(`(?m)^\s*version\s*=\s*["']([0-9]+\.[0-9]+\.[0-9]+)["']`)
 var releaseVersion = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
 var packageID = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var requiredFiles = []string{"modinfo.lua", "modmain.lua", "inject_server_only_mod.lua", "plugins/init.lua", "libInjector.so", "bin64/linux/lib64/libInjector.so", "plugins/plugin_core_vm/plugin_core_vm.so", "deps/liblua51DS.so"}
+var requiredFiles = []string{"modinfo.lua", "modmain.lua", "inject_server_only_mod.lua", "libInjector.so", "bin64/linux/lib64/libInjector.so", "plugins/plugin_core_vm/plugin_core_vm.so", "deps/liblua51DS.so"}
 
 func unpack(ctx context.Context, archive, destination string) (string, error) {
 	z, err := zip.OpenReader(archive)
@@ -29,6 +31,10 @@ func unpack(ctx context.Context, archive, destination string) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrInvalidPackage, err)
 	}
 	defer z.Close()
+	return unpackReader(ctx, &z.Reader, destination)
+}
+
+func unpackReader(ctx context.Context, z *zip.Reader, destination string) (string, error) {
 	if len(z.File) == 0 || len(z.File) > 20000 {
 		return "", ErrInvalidPackage
 	}
@@ -92,11 +98,15 @@ func unpack(ctx context.Context, archive, destination string) (string, error) {
 	}
 	for _, name := range requiredFiles {
 		f := files[name]
-		if f == nil || f.FileInfo().IsDir() {
+		if f == nil || f.FileInfo().IsDir() || f.UncompressedSize64 == 0 {
 			return "", fmt.Errorf("%w: 缺少 %s", ErrInvalidPackage, name)
 		}
 	}
-	for _, name := range []string{"libInjector.so", "bin64/linux/lib64/libInjector.so", "plugins/plugin_core_vm/plugin_core_vm.so", "deps/liblua51DS.so"} {
+	libraries := []string{"libInjector.so", "bin64/linux/lib64/libInjector.so", "plugins/plugin_core_vm/plugin_core_vm.so", "deps/liblua51DS.so"}
+	if files["deps/liblua51DS_gengc.so"] != nil {
+		libraries = append(libraries, "deps/liblua51DS_gengc.so")
+	}
+	for _, name := range libraries {
 		f, err := elf.Open(filepath.Join(destination, name))
 		if err != nil {
 			return "", fmt.Errorf("%w: %s 不是 ELF 动态库", ErrInvalidPackage, name)
@@ -107,13 +117,19 @@ func unpack(ctx context.Context, archive, destination string) (string, error) {
 			return "", fmt.Errorf("%w: 仅支持 Linux x64 安装包", ErrInvalidPackage)
 		}
 	}
+	if files["modinfo.lua"].UncompressedSize64 > 1<<20 {
+		return "", fmt.Errorf("%w: modinfo.lua 过大", ErrInvalidPackage)
+	}
 	info, err := os.ReadFile(filepath.Join(destination, "modinfo.lua"))
 	if err != nil {
 		return "", err
 	}
 	match := versionLine.FindSubmatch(info)
-	if len(match) != 2 {
+	if len(match) != 2 || !releaseVersion.Match(match[1]) {
 		return "", fmt.Errorf("%w: 缺少版本号", ErrInvalidPackage)
+	}
+	if err := runtimeperformance.ValidateLinuxPlugins(destination, string(match[1])); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidPackage, err)
 	}
 	return string(match[1]), nil
 }

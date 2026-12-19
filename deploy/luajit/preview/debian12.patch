@@ -1,0 +1,452 @@
+diff --git a/3rd/fast_assert/include/fast_assert/fast_assert.hpp b/3rd/fast_assert/include/fast_assert/fast_assert.hpp
+index e0ea312..ce22bf5 100644
+--- a/3rd/fast_assert/include/fast_assert/fast_assert.hpp
++++ b/3rd/fast_assert/include/fast_assert/fast_assert.hpp
+@@ -14,9 +14,6 @@
+ #if !defined(__cpp_lib_unreachable) || __cpp_lib_unreachable < 202202L
+ #  error "fast_assert.hpp requires a standard library with std::unreachable()"
+ #endif
+-#if !defined(__has_cpp_attribute) || __has_cpp_attribute(assume) < 202207L
+-#  error "fast_assert.hpp requires a compiler implementing C++23 [[assume]]"
+-#endif
+ 
+ #include <source_location>
+ #include <utility>  // std::unreachable (NDEBUG UNREACHABLE)
+@@ -94,7 +91,12 @@ FAST_ASSERT_API void fail(Kind kind, const char* expr, const char* message,
+     } while (false)
+ #else
+ #  define FAST_DEBUG_ASSERT(...) ((void)0)
+-#  define FAST_ASSUME(expr, ...) do { [[assume(expr)]]; } while (false)
++#  if __has_cpp_attribute(assume) >= 202207L
++#    define FAST_ASSUME(expr, ...) do { [[assume(expr)]]; } while (false)
++#  else
++// GCC 12 lacks the optimization hint. Keep its operand unevaluated.
++#    define FAST_ASSUME(expr, ...) ((void)sizeof(static_cast<bool>(expr)))
++#  endif
+ #  define FAST_UNREACHABLE(...) do { std::unreachable(); } while (false)
+ #endif
+ 
+diff --git a/Mod/modmain.lua b/Mod/modmain.lua
+index cc9fb70..f0665e3 100644
+--- a/Mod/modmain.lua
++++ b/Mod/modmain.lua
+@@ -297,7 +297,20 @@ local function main()
+ 		else
+ 			print("DisableBy rules not available, skip runtime disable action")
+ 		end
++		local process_vm
++		if not GameInjector.DS_LUAJIT_can_switch_vm() then
++			process_vm = GameInjector.DS_LUAJIT_get_vm_type_name(0)
++		end
+ 		local function get_raw_config(key, get_local_config)
++			if process_vm then
++				if key == "LuaVmType" then
++					return process_vm
++				elseif key == "EnabledGenGC" then
++					return process_vm == "jit_gen"
++				elseif key == "DisableJITWhenServer" and (process_vm == "jit" or process_vm == "jit_gen") then
++					return false
++				end
++			end
+ 			return old_GetModConfigData(key, get_local_config)
+ 		end
+ 
+diff --git a/cmake/custom-triplets/x64-linux-custom.cmake b/cmake/custom-triplets/x64-linux-custom.cmake
+index 99d7064..86c3bb6 100644
+--- a/cmake/custom-triplets/x64-linux-custom.cmake
++++ b/cmake/custom-triplets/x64-linux-custom.cmake
+@@ -10,3 +10,9 @@ if ((DEFINED ENV{GITHUB_ACTIONS} AND NOT "$ENV{GITHUB_ACTIONS}" STREQUAL "")
+ 	OR (DEFINED ENV{CI} AND NOT "$ENV{CI}" STREQUAL ""))
+ 	set(VCPKG_BUILD_TYPE release)
+ endif ()
++
++# Generic virtual CPUs may not expose invariant TSC. Keep Tracy's on-demand
++# profiler loadable there without asking users to bypass its clock check.
++if(PORT STREQUAL "tracy")
++    list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS "-DTRACY_TIMER_FALLBACK=ON")
++endif()
+diff --git a/src/DontStarveInjector/DontStarveInjector.cpp b/src/DontStarveInjector/DontStarveInjector.cpp
+index d26b2ae..7df0f57 100644
+--- a/src/DontStarveInjector/DontStarveInjector.cpp
++++ b/src/DontStarveInjector/DontStarveInjector.cpp
+@@ -26,6 +26,7 @@
+ #include "sdk/steam/Steam.hpp"
+ #endif
+ 
++#include <fmt/format.h>
+ #include <spdlog/fmt/std.h>
+ #include <spdlog/spdlog.h>
+ 
+@@ -318,7 +319,7 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
+ 
+     ictx->DontStarveInjectorIsClient = isClient;
+ #ifdef _WIN32
+-    const auto log_path = std::format("DontStarveInjector_{}.log", isClient ? "client"s : "server"s);
++    const auto log_path = fmt::format("DontStarveInjector_{}.log", isClient ? "client"s : "server"s);
+     auto logger = std::make_shared<spdlog::logger>("", std::make_shared<spdlog::sinks::msvc_sink_st>());
+     // Append, do not truncate: the failure a user is reporting survived the process
+     // exit, and the next launch used to erase it before anyone could read it.
+@@ -326,7 +327,7 @@ DONTSTARVEINJECTOR_API void Inject(bool isClient) {
+     spdlog::set_default_logger(std::move(logger));
+ #endif
+ #ifdef __linux__
+-    const auto log_path = std::format("DontStarveInjector_{}.log", isClient ? "client"s : std::format("server_{}", server_is_master() ? "master" : "caves"));
++    const auto log_path = fmt::format("DontStarveInjector_{}.log", isClient ? "client"s : fmt::format("server_{}", server_is_master() ? "master" : "caves"));
+     spdlog::default_logger()->sinks().push_back(std::make_shared<spdlog::sinks::basic_file_sink_st>(log_path));
+ #endif
+ #if USE_LISTENER
+diff --git a/src/DontStarveInjector/config/InjectorHostConfig.cpp b/src/DontStarveInjector/config/InjectorHostConfig.cpp
+index 6237124..dae85a0 100644
+--- a/src/DontStarveInjector/config/InjectorHostConfig.cpp
++++ b/src/DontStarveInjector/config/InjectorHostConfig.cpp
+@@ -55,7 +55,9 @@ const char * InjectorConfig::getEnvOrCmdValue(const char *key, char *value, size
+     if (value_size == 0) {
+         return value;
+     }
+-    if (const auto env_value = env_utf8(key); !env_value.empty()) {
++    const auto env_value = env_utf8(key);
++    // A per-world VM selected at launch takes precedence over an inherited value.
++    if (!env_value.empty() && std::strcmp(key, "lua_vm_type") != 0) {
+         copy_value(env_value, value, value_size);
+         return value;
+     }
+@@ -78,7 +80,7 @@ const char * InjectorConfig::getEnvOrCmdValue(const char *key, char *value, size
+             }
+         }
+     }
+-    value[0] = '\0';
++    copy_value(env_value, value, value_size);
+     return value;
+ }
+ 
+diff --git a/src/DontStarveInjector/config/sources/EnvOrCmdSource.cpp b/src/DontStarveInjector/config/sources/EnvOrCmdSource.cpp
+index afa6355..ac44bf5 100644
+--- a/src/DontStarveInjector/config/sources/EnvOrCmdSource.cpp
++++ b/src/DontStarveInjector/config/sources/EnvOrCmdSource.cpp
+@@ -13,6 +13,7 @@ namespace ds::config {
+ namespace {
+ constexpr std::string_view kLuaVmType = "LuaVmType";
+ constexpr std::string_view kEnabledGenGC = "EnabledGenGC";
++constexpr std::string_view kDisableJITWhenServer = "DisableJITWhenServer";
+ constexpr std::string_view kAngleBackend = "AngleBackend";
+ } // namespace
+ 
+@@ -20,7 +21,7 @@ ConfigSource EnvOrCmdSource::id() const {
+     return ConfigSource::EnvOrCmd;
+ }
+ 
+-ConfigPartial EnvOrCmdSource::read(CascadeContext &) const {
++ConfigPartial EnvOrCmdSource::read(CascadeContext &ctx) const {
+     ConfigPartial partial;
+ 
+     auto lua_vm_type = static_cast<const char *>(InjectorConfig::instance()->lua_vm_type);
+@@ -39,6 +40,15 @@ ConfigPartial EnvOrCmdSource::read(CascadeContext &) const {
+         } else {
+             partial.values[std::string{kLuaVmType}] =
+                 ds::plugin::ConfigValue::string(std::string{raw});
++            if (!ctx.is_client) {
++                partial.values[std::string{kEnabledGenGC}] =
++                    ds::plugin::ConfigValue::boolean(false);
++            }
++        }
++        if (!ctx.is_client) {
++            // CoreVmBootstrap checks this preference before reading LuaVmType.
++            partial.values[std::string{kDisableJITWhenServer}] =
++                ds::plugin::ConfigValue::boolean(false);
+         }
+     }
+ 
+diff --git a/src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContext.cpp b/src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContext.cpp
+index 7b33a3b..5d3ad59 100644
+--- a/src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContext.cpp
++++ b/src/DontStarveInjector/plugins/plugin_core_vm/game/GameLuaContext.cpp
+@@ -365,6 +365,10 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
+     auto cmds = get_cmds();
+     for (size_t i = 1; i < cmds.size(); i++) {
+         auto cmd = std::string_view{cmds[i]};
++        // DST consumes this standalone server flag. It takes no value.
++        if (cmd == "-skip_update_server_mods"sv) {
++            continue;
++        }
+         if (cmd.starts_with('-') || cmd.starts_with("--")) {
+             std::string_view key;
+             std::string_view value;
+@@ -389,11 +393,11 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
+             switch (key.front()) {
+                 case 'e':
+                     if (key == "e"sv)
+-                        (default_before_code ? before_code : before_injector_code) += std::format("{};", value);
++                        (default_before_code ? before_code : before_injector_code) += fmt::format("{};", value);
+                     break;
+                 case 'E':
+                     if (key == "E"sv)
+-                        before_injector_code += std::format("{};", value);
++                        before_injector_code += fmt::format("{};", value);
+                 case 'R':
+                 case 'r':
+                     if (key == "r"sv || key == "R"sv || key == "relocation"sv || key == "Relocation"sv) {
+@@ -543,7 +547,7 @@ std::string wrapper_game_main_buffer(lua_State *L, std::string_view buffer) {
+     }
+     ctx->_lua_pop(L, 1);
+ 
+-    auto new_buffer = std::format(
++    auto new_buffer = fmt::format(
+         "local __ds_private_framework = ...;\n{};"
+         "__ds_private_framework.push_event('game_initialized');{}",
+         buffer_prefix, buffer_after);
+diff --git a/src/DontStarveInjector/plugins/plugin_core_vm/game/VmSwitch.cpp b/src/DontStarveInjector/plugins/plugin_core_vm/game/VmSwitch.cpp
+index 4797d76..9f62834 100644
+--- a/src/DontStarveInjector/plugins/plugin_core_vm/game/VmSwitch.cpp
++++ b/src/DontStarveInjector/plugins/plugin_core_vm/game/VmSwitch.cpp
+@@ -176,7 +176,16 @@ void PinGameVm() {
+ }
+ 
+ bool CanSwitchVm() {
+-    return !game_vm_pinned;
++    if (game_vm_pinned) {
++        return false;
++    }
++    if (const auto *rc = ds::config::current(); rc && !rc->ctx.is_client) {
++        const auto source = rc->source_of.find(std::string{ds::config::keys::kLuaVmType});
++        if (source != rc->source_of.end() && source->second == ds::config::ConfigSource::EnvOrCmd) {
++            return false;
++        }
++    }
++    return true;
+ }
+ 
+ void RequestVmType(GameLuaType type, const char *moduleName, std::string_view reason) {
+@@ -327,7 +336,9 @@ void ApplyPendingVmType(std::string_view reason) {
+ 
+ static
+ void set_vm_type(GameLuaType type, const char *moduleName) {
+-    RequestVmType(type, moduleName, "set_vm_type");
++    if (ds::core_vm::detail::CanSwitchVm()) {
++        RequestVmType(type, moduleName, "set_vm_type");
++    }
+ }
+ 
+ DONTSTARVEINJECTOR_GAME_API void DS_LUAJIT_set_vm_type(const char *type, const char *moduleName) {
+diff --git a/src/DontStarveInjector/plugins/plugin_core_vm/signature_load/Progress.cpp b/src/DontStarveInjector/plugins/plugin_core_vm/signature_load/Progress.cpp
+index 5e5f6af..7d62b1d 100644
+--- a/src/DontStarveInjector/plugins/plugin_core_vm/signature_load/Progress.cpp
++++ b/src/DontStarveInjector/plugins/plugin_core_vm/signature_load/Progress.cpp
+@@ -1,7 +1,7 @@
+ 
+ #include "Progress.hpp"
+ #include <thread>
+-#include <format>
++#include <fmt/format.h>
+ #include <atomic>
+ #include <string>
+ #include <utility>
+@@ -153,7 +153,7 @@ void set_progress(int step, const std::string_view& msg) {
+         }
+     }
+     if (!msg.empty()) {
+-        std::string statusText = std::format("{:.1f} % [{}]", progress_ctx.cur / (float)progress_ctx.max_step * 100, msg);
++        std::string statusText = fmt::format("{:.1f} % [{}]", progress_ctx.cur / (float)progress_ctx.max_step * 100, msg);
+         SetWindowText(progress_ctx.hStatusText, statusText.c_str());
+         // Phase work blocks this thread before the next timer tick, so the label must
+         // be painted right here or the window keeps showing "0%" for the whole run.
+diff --git a/src/DontStarveInjector/plugins/plugin_network_stats/modmain.lua b/src/DontStarveInjector/plugins/plugin_network_stats/modmain.lua
+index 1e13595..464980f 100644
+--- a/src/DontStarveInjector/plugins/plugin_network_stats/modmain.lua
++++ b/src/DontStarveInjector/plugins/plugin_network_stats/modmain.lua
+@@ -4,7 +4,8 @@
+ local ctx = ...
+ local client_ping = ctx.services:get("DS_LUAJIT_net_client_ping")
+ 
+-local net = TheNet
++-- World generation has no network object. DST strict globals throw on direct access.
++local net = rawget(GLOBAL, "TheNet")
+ local net_mt = net and getmetatable(net) and getmetatable(net).__index
+ if not net_mt then
+     return
+diff --git a/src/DontStarveInjector/profiler.cpp b/src/DontStarveInjector/profiler.cpp
+index a4ed57c..1038547 100644
+--- a/src/DontStarveInjector/profiler.cpp
++++ b/src/DontStarveInjector/profiler.cpp
+@@ -13,7 +13,7 @@
+ #include <chrono>
+ #include <cstdint>
+ #include <cstring>
+-#include <format>
++#include <fmt/format.h>
+ #include <map>
+ #include <string>
+ #include <string_view>
+@@ -521,12 +521,12 @@ namespace luajit {
+             GumDebugSymbolDetails details;
+             if (gum_symbol_details_from_address(cfunc, &details)) {
+                 if (details.line_number != 0) {
+-                    std::format_to(std::back_inserter(buf), "C:{}!{}:{}", details.module_name, details.symbol_name, details.line_number);
++                    fmt::format_to(std::back_inserter(buf), "C:{}!{}:{}", details.module_name, details.symbol_name, details.line_number);
+                 } else {
+-                    std::format_to(std::back_inserter(buf), "C:{}!{}", details.module_name, details.symbol_name);
++                    fmt::format_to(std::back_inserter(buf), "C:{}!{}", details.module_name, details.symbol_name);
+                 }
+             } else {
+-                std::format_to(std::back_inserter(buf), "C:{}", reinterpret_cast<uintptr_t>(cfunc));
++                fmt::format_to(std::back_inserter(buf), "C:{}", reinterpret_cast<uintptr_t>(cfunc));
+             }
+             sym = buf;
+             luajit_cfunc_cache.emplace(cfunc, std::move(buf));
+@@ -581,11 +581,11 @@ static void trace(gum_luajit_profiler *prof) noexcept {
+                             auto source = proto_chunkname(pt);
+                             spaceNeeded += source->len;
+                             if (simple_prof) {
+-                                spaceNeeded += std::formatted_size("{}", pt->firstline);
++                                spaceNeeded += fmt::formatted_size("{}", pt->firstline);
+                             } else {
+                                 auto line = luajit::luajit_debug_frameline(curL, trace, pt, framedata.nextframe);
+                                 line = line > 0? line : pt->firstline;
+-                                spaceNeeded += std::formatted_size("{}", pt->firstline);
++                                spaceNeeded += fmt::formatted_size("{}", pt->firstline);
+                             }
+                             spaceNeeded += 1;//:
+                             break;
+@@ -594,12 +594,12 @@ static void trace(gum_luajit_profiler *prof) noexcept {
+                             auto fn = framedata.val.fn;
+                             if (isffunc(fn)) {
+                                 spaceNeeded += buildin_prefix.size();
+-                                spaceNeeded += std::formatted_size("{}", fn->c.ffid);
++                                spaceNeeded += fmt::formatted_size("{}", fn->c.ffid);
+                             } else {
+                                 if (use_cfunc_info)
+                                     spaceNeeded += luajit::get_cfunction_cache(fn->c.f).size();
+                                 else 
+-                                    spaceNeeded += std::formatted_size("{}", (void*)fn->c.f);
++                                    spaceNeeded += fmt::formatted_size("{}", (void*)fn->c.f);
+                             }
+                             break;
+                         }
+@@ -620,32 +620,32 @@ static void trace(gum_luajit_profiler *prof) noexcept {
+                     {
+                         auto pt = framedata.val.pt;
+                         auto source = proto_chunkname(pt);
+-                        left -= std::format_to_n(dst, left, "T:{}:{}",  std::string_view{strdata(source), source->len}, pt->firstline).size;
++                        left -= fmt::format_to_n(dst, left, "T:{}:{}",  std::string_view{strdata(source), source->len}, pt->firstline).size;
+                         break;
+                     }
+                     case LJ_TPROTO: {
+                         auto pt = framedata.val.pt;
+                         auto source = proto_chunkname(pt);
+                         if (simple_prof) {
+-                            left -= std::format_to_n(dst, left, "{}:{}", std::string_view{strdata(source), source->len}, pt->firstline).size;
++                            left -= fmt::format_to_n(dst, left, "{}:{}", std::string_view{strdata(source), source->len}, pt->firstline).size;
+                         } else {
+                             auto line = luajit::luajit_debug_frameline(curL, trace, pt, framedata.nextframe);
+                             line = line > 0? line : pt->firstline;
+-                            left -= std::format_to_n(dst, left, "{}:{}", std::string_view{strdata(source), source->len}, line).size;
++                            left -= fmt::format_to_n(dst, left, "{}:{}", std::string_view{strdata(source), source->len}, line).size;
+                         }
+                         break;
+                     }
+                     case LJ_TFUNC: {
+                         auto fn = framedata.val.fn;
+                         if (isffunc(fn)) {
+-                            left -= std::format_to_n(dst, left, "{}{}", buildin_prefix, fn->c.ffid).size;
++                            left -= fmt::format_to_n(dst, left, "{}{}", buildin_prefix, fn->c.ffid).size;
+                         } else {
+                             if (use_cfunc_info) {
+                                 auto cache = luajit::get_cfunction_cache(fn->c.f);
+-                                left -= std::format_to_n(dst, left, "{}", cache).size;
++                                left -= fmt::format_to_n(dst, left, "{}", cache).size;
+                             }
+                             else 
+-                                left -= std::format_to_n(dst, left, "{}", (void*)fn->c.f).size;
++                                left -= fmt::format_to_n(dst, left, "{}", (void*)fn->c.f).size;
+                         }
+                         break;
+                     }
+diff --git a/src/DontStarveInjector/util/inlinehook.cpp b/src/DontStarveInjector/util/inlinehook.cpp
+index 90f85b5..569306b 100644
+--- a/src/DontStarveInjector/util/inlinehook.cpp
++++ b/src/DontStarveInjector/util/inlinehook.cpp
+@@ -9,7 +9,7 @@
+ 
+ #include <cassert>
+ #include <cstring>
+-#include <format>
++#include <fmt/format.h>
+ #include <memory>
+ #include <memory_resource>
+ #include <unordered_map>
+diff --git a/src/DontStarveInjector/util/updater.cpp b/src/DontStarveInjector/util/updater.cpp
+index 1c78069..462a9ff 100644
+--- a/src/DontStarveInjector/util/updater.cpp
++++ b/src/DontStarveInjector/util/updater.cpp
+@@ -1,7 +1,7 @@
+ #include <filesystem>
+ #include <string>
+ #include <string_view>
+-#include <format>
++#include <fmt/format.h>
+ #include <charconv>
+ #include <Windows.h>
+ #include <spdlog/spdlog.h>
+@@ -146,7 +146,7 @@ static void installer(bool setup, bool restart) {
+     }
+     //powershell -NoExit -Command Wait-Process 13860; rm winmm.dll;start dontstarve_steam_x64.exe
+ #define DEBUG_SHELL !NDEBUG
+-    auto cmd = std::format("powershell"
++    auto cmd = fmt::format("powershell"
+                            #if !NDEBUG
+                            " -NoExit"
+                            #endif
+@@ -157,7 +157,7 @@ static void installer(bool setup, bool restart) {
+             ,
+                            GetCurrentProcessId(), update_cmd);
+ #ifndef ENABLE_STEAM_SUPPORT
+-    cmd += std::format("start {}", ds::util::path_to_native_lossy(getExePath().filename()));
++    cmd += fmt::format("start {}", ds::util::path_to_native_lossy(getExePath().filename()));
+ #endif
+     spdlog::info("run shell:{}", cmd);
+     if (CreateProcessA(NULL, cmd.data(), NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
+diff --git a/src/DontStarveInjector/util/zipfile.cpp b/src/DontStarveInjector/util/zipfile.cpp
+index 25061be..e642cc1 100644
+--- a/src/DontStarveInjector/util/zipfile.cpp
++++ b/src/DontStarveInjector/util/zipfile.cpp
+@@ -3,7 +3,7 @@
+ #include <string>
+ #include <string_view>
+ #include <filesystem>
+-#include <format>
++#include <fmt/format.h>
+ #include <unordered_map>
+ #include "zipfile.hpp"
+ #include <sstream>
+diff --git a/src/FunctionRelocation/MemorySignature.hpp b/src/FunctionRelocation/MemorySignature.hpp
+index ca42fe7..7dd8bff 100644
+--- a/src/FunctionRelocation/MemorySignature.hpp
++++ b/src/FunctionRelocation/MemorySignature.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <cstdint>
++#include <cstddef>
+ #include <vector>
+ #include "export.hpp"
+ 
+diff --git a/tests/function_relocation/legacy_memory_signature.hpp b/tests/function_relocation/legacy_memory_signature.hpp
+index cf75dee..6a85706 100644
+--- a/tests/function_relocation/legacy_memory_signature.hpp
++++ b/tests/function_relocation/legacy_memory_signature.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <cstddef>
+ #include <vector>
+ #include "export.hpp"
+ 
+diff --git a/tools/Creater/main.cpp b/tools/Creater/main.cpp
+index f788399..c307dff 100644
+--- a/tools/Creater/main.cpp
++++ b/tools/Creater/main.cpp
+@@ -1,4 +1,4 @@
+-#include <format>
++#include <fmt/format.h>
+ #include <frida-gum.h>
+ #include <spdlog/spdlog.h>
+ #include <spdlog/sinks/stdout_color_sinks.h>

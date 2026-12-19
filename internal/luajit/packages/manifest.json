@@ -11,5 +11,18 @@
       "arch": "amd64",
       "channel": "compatibility"
     }
+  },
+  {
+    "file": "dst-admin-luajit2-3.7.0-linux-amd64.zip",
+    "release": {
+      "version": "3.7.0",
+      "revision": "1593577-debian12",
+      "sha256": "608ab2e87421999ab50f1a101f6fee15ce7df1836fd894b5e927a23b3b2b5095",
+      "size": 22727585,
+      "id": "608ab2e87421999ab50f1a101f6fee15ce7df1836fd894b5e927a23b3b2b5095",
+      "os": "linux",
+      "arch": "amd64",
+      "channel": "preview"
+    }
   }
 ]

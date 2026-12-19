@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,12 +56,22 @@ func TestLuaJITPayloadSeparatesNodeDownloadInstallAndRelay(t *testing.T) {
 }
 func TestLuaJITCatalogReadOnly(t *testing.T) {
 	t.Setenv("DST_ADMIN_LUAJIT_RELEASE_DIR", "")
+	t.Setenv("DST_ADMIN_AGENT_DEPLOYMENT", "native")
 	a, _ := newShardOperationAgent(t, &fakeShardRuntime{})
+	if runtime.GOOS != "windows" {
+		capabilities, _ := a.collectSystemInfo()["capabilities"].([]string)
+		if !hasCapability(capabilities, "runtime.luajit.v2") || !hasCapability(capabilities, shared.LuaJITPluginManifestsCapability) {
+			t.Fatalf("missing LuaJIT capability: %v", capabilities)
+		}
+	}
 	r := runtimeOperationRequest(shared.RuntimeActionLuaJITObserve)
 	r.Cluster, r.Shard = "MissingCluster", "MissingShard"
 	result, err := a.executeRuntimeOperation(string(r.Action), &r, 30)
 	if err != nil || len(result.LuaJITReleases) == 0 {
 		t.Fatalf("catalog: %+v %v", result, err)
+	}
+	if result.LuaJITReleases[0].Channel == "preview" {
+		t.Fatal("preview became the fallback for older controllers")
 	}
 	root := filepath.Join(filepath.Dir(a.Config.OperationStateFile), "luajit-releases")
 	files, err := os.ReadDir(root)
@@ -74,14 +85,18 @@ func luaJITSourcePackage(t *testing.T) (shared.LuaJITRelease, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SeedBundled(context.Background()); err != nil {
+	releases, err := store.Available()
+	if err != nil {
 		t.Fatal(err)
 	}
-	releases, err := store.List()
-	if err != nil || len(releases) == 0 {
-		t.Fatal(err)
+	var selected string
+	for _, release := range releases {
+		if release.Channel == "compatibility" {
+			selected = release.ID
+			break
+		}
 	}
-	r, err := store.EnsureAvailable(context.Background(), releases[0].ID)
+	r, err := store.EnsureAvailable(context.Background(), selected)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +127,17 @@ func TestLuaJITOptionalRelayPersistsPackageOnAgent(t *testing.T) {
 	received, err := a.receiveLuaJITPackage(context.Background(), store, request)
 	if err != nil || received != release {
 		t.Fatalf("relay: %+v %v", received, err)
+	}
+	stale := release
+	stale.Channel = ""
+	request.Release = &stale
+	received, err = a.receiveLuaJITPackage(t.Context(), store, request)
+	if err != nil || received != release || request.Release.Channel != "" {
+		t.Fatalf("stale controller channel: %+v %v", received, err)
+	}
+	stale.Revision = "unrecognized"
+	if _, err = a.receiveLuaJITPackage(t.Context(), store, request); !errors.Is(err, luajit.ErrInvalidPackage) {
+		t.Fatalf("accepted mismatched revision: %v", err)
 	}
 	server.Close()
 	got, err := store.Get(release.ID)
@@ -217,5 +243,26 @@ func TestLuaJITDirectCacheInstall(t *testing.T) {
 	replay, err := a.executeRuntimeOperation(string(r.Action), &r, 540)
 	if err != nil || !replay.Idempotent {
 		t.Fatalf("install replay: %+v %v", replay, err)
+	}
+	// The controller stays unreachable. Switch on this exact installation
+	// using only the Agent's own bundled packages and its on-disk cache.
+	catalog, err := store.Available()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, preview := range catalog {
+		if preview.Channel != "preview" {
+			continue
+		}
+		for _, chosen := range []shared.LuaJITRelease{preview, release} {
+			t.Logf("Agent installing %s (%s) from local catalog", chosen.Version, chosen.Channel)
+			r.OperationID, r.OperationKey = chosen.ID, chosen.ID
+			r.LuaJIT = &shared.RuntimeLuaJITRequest{ReleaseID: chosen.ID}
+			selected, err := a.executeRuntimeOperation(string(r.Action), &r, 540)
+			if err != nil || selected.LuaJITRelease == nil || *selected.LuaJITRelease != chosen || selected.LuaJIT == nil || !selected.LuaJIT.CanEnable || selected.LuaJIT.PackageVersion != chosen.Version {
+				t.Fatalf("Agent switch to %s: %+v %v", chosen.Version, selected, err)
+			}
+		}
+		break
 	}
 }

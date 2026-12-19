@@ -172,6 +172,8 @@ func makeLinuxPluginFixture(t *testing.T, generatedSignature bool) string {
 	write(filepath.Join(mod, "deps", "liblua51DS.so"), "jit", 0o644)
 	write(filepath.Join(mod, "deps", "liblua51DS_gengc.so"), "arena", 0o644)
 	write(filepath.Join(mod, "plugins", "plugin_core_vm", "plugin_core_vm.so"), "core-vm", 0o644)
+	write(filepath.Join(mod, "plugins", "init.lua"), "return {}", 0o644)
+	write(filepath.Join(mod, "modmain.lua"), "return {}", 0o644)
 	write(filepath.Join(mod, "plugins", "plugin_core_vm", "plugin_core_vm.meta.json"), `{"id":"core.vm","version":"0.2.0"}`, 0o644)
 	write(filepath.Join(mod, "inject_server_only_mod.lua"), "return true", 0o644)
 	write(filepath.Join(mod, "modinfo.lua"), "version = \"3.0.0\"\n", 0o644)

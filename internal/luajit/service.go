@@ -23,16 +23,17 @@ type Targets interface {
 	ExecuteRuntime(context.Context, string, shared.RuntimeOperationRequest, int) (agents.RuntimeExecutionResult, error)
 }
 type Installation struct {
-	Releases       []shared.LuaJITRelease           `json:"releases"`
-	TargetID       string                           `json:"targetId"`
-	TargetName     string                           `json:"targetName"`
-	InstallationID string                           `json:"installationId"`
-	OS             string                           `json:"os"`
-	Arch           string                           `json:"arch"`
-	Online         bool                             `json:"online"`
-	CanInstall     bool                             `json:"canInstall"`
-	Reason         string                           `json:"reason,omitempty"`
-	Performance    *shared.RuntimePerformanceReport `json:"performance,omitempty"`
+	Releases                []shared.LuaJITRelease           `json:"releases"`
+	TargetID                string                           `json:"targetId"`
+	TargetName              string                           `json:"targetName"`
+	InstallationID          string                           `json:"installationId"`
+	OS                      string                           `json:"os"`
+	Arch                    string                           `json:"arch"`
+	Online                  bool                             `json:"online"`
+	CanInstall              bool                             `json:"canInstall"`
+	SupportsPluginManifests bool                             `json:"supportsPluginManifests"`
+	Reason                  string                           `json:"reason,omitempty"`
+	Performance             *shared.RuntimePerformanceReport `json:"performance,omitempty"`
 }
 type Catalog struct {
 	Transfers     []shared.LuaJITRelease `json:"transfers"`
@@ -97,6 +98,7 @@ func installations(target agents.RuntimeTarget) []agents.RuntimeInstallation {
 }
 func (s *Service) present(target agents.RuntimeTarget, i agents.RuntimeInstallation) Installation {
 	item := Installation{TargetID: target.ID, TargetName: target.Name, InstallationID: i.ID, OS: target.OS, Arch: target.Arch, Online: target.Online, Performance: i.Performance, CanInstall: true}
+	item.SupportsPluginManifests = target.ID == "local" || hasCapability(target.Capabilities, shared.LuaJITPluginManifestsCapability)
 	switch {
 	case !target.Online:
 		item.Reason = "运行机器离线"
@@ -108,12 +110,44 @@ func (s *Service) present(target agents.RuntimeTarget, i agents.RuntimeInstallat
 		item.Reason = "请先升级该机器的 Agent，以支持 LuaJIT 安装"
 	}
 	item.CanInstall = item.Reason == ""
-	if target.ID == "local" {
+	// RuntimeTargets already inspected the local files for this request.
+	if target.ID == "local" && item.Performance == nil {
 		value := OptionsFor(i, target).Inspect()
 		item.Performance = &value
 	}
 	return item
 }
+
+func (item Installation) checkPackage(payload shared.RuntimeLuaJITRequest) error {
+	if !item.CanInstall {
+		return errors.New(item.Reason)
+	}
+	if item.SupportsPluginManifests {
+		return nil
+	}
+	var version string
+	if payload.Release != nil {
+		version = payload.Release.Version
+	} else {
+		// Runtime-owned installs and direct downloads only carry a digest.
+		// Recognize bundled packages without fetching remote metadata or data.
+		packages, err := bundledPackages()
+		if err != nil {
+			return err
+		}
+		for _, p := range packages {
+			if p.Release.ID == payload.ReleaseID || p.Release.ID == payload.SHA256 {
+				version = p.Release.Version
+				break
+			}
+		}
+	}
+	if shared.LuaJITUsesPluginManifests(version) {
+		return errors.New("请先升级该机器的 Agent，再安装这个版本的 LuaJIT")
+	}
+	return nil
+}
+
 func OptionsFor(i agents.RuntimeInstallation, t agents.RuntimeTarget) Options {
 	return Options{ServerPath: i.ServerPath, ServerMode: i.ServerMode, Platform: t.OS, Architecture: t.Arch}
 }
@@ -169,7 +203,13 @@ func (s *Service) Inspect(ctx context.Context, targetID, installationID string, 
 			return item, errors.New("Agent 未返回 LuaJIT 检测结果")
 		}
 		item.Performance = result.Result.LuaJIT
-		item.Releases = result.Result.LuaJITReleases
+		item.Releases = append([]shared.LuaJITRelease(nil), result.Result.LuaJITReleases...)
+		for index, release := range item.Releases {
+			if release.Channel != "upstream" {
+				item.Releases[index].Channel = bundledChannel(release)
+			}
+		}
+		sortReleases(item.Releases)
 	}
 	return item, nil
 }
@@ -211,8 +251,8 @@ func (s *Service) submit(targetID, installationID string, action shared.RuntimeA
 	if err != nil {
 		return jobs.Job{}, err
 	}
-	if item := s.present(t, i); !item.CanInstall {
-		return jobs.Job{}, errors.New(item.Reason)
+	if err := s.present(t, i).checkPackage(payload); err != nil {
+		return jobs.Job{}, err
 	}
 	key := targetID + "/" + installationID
 	s.mu.Lock()
@@ -238,9 +278,7 @@ func (s *Service) submit(targetID, installationID string, action shared.RuntimeA
 			emit(ctx, "prepare", 2, "正在准备运行节点上的 LuaJIT 任务")
 			t, i, err := s.resolve(targetID, installationID)
 			if err == nil {
-				if item := s.present(t, i); !item.CanInstall {
-					err = errors.New(item.Reason)
-				}
+				err = s.present(t, i).checkPackage(payload)
 			}
 			if err == nil {
 				err = s.execute(ctx, t, i, action, payload, job.ID)
@@ -279,6 +317,13 @@ func (s *Service) execute(ctx context.Context, t agents.RuntimeTarget, i agents.
 	}
 	// No controller package lookup/grant for the normal Runtime-owned path.
 	if payload.Release != nil {
+		if !hasCapability(t.Capabilities, shared.LuaJITPluginManifestsCapability) {
+			legacy, err := s.transfers.legacyTransferRelease(*payload.Release)
+			if err != nil {
+				return err
+			}
+			payload.Release = &legacy
+		}
 		token, err := s.transfers.Grant(payload.Release.ID)
 		if err != nil {
 			return err

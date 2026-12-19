@@ -16,6 +16,9 @@ func TestUpstreamCatalogRequiresOfficialLinuxAssetAndChecksum(t *testing.T) {
 		t.Fatalf("release=%+v err=%v", r, err)
 	}
 	for _, bad := range []string{
+		strings.Replace(string(data), "{", `{"prerelease":true,`, 1),
+		strings.Replace(string(data), "{", `{"draft":true,`, 1),
+		strings.ReplaceAll(string(data), "v3.1.0", "preview-50249281685-1593577"),
 		strings.Replace(string(data), "https://github.com/fesily/", "https://example.org/fesily/", 1),
 		strings.Replace(string(data), "sha256:"+strings.Repeat("a", 64), "", 1),
 		strings.Replace(string(data), "linux_Mod.zip", "windows_Mod.zip", 1),

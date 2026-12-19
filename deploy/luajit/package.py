@@ -20,19 +20,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--channel", choices=("compatibility", "preview"), default="compatibility")
     args = parser.parse_args()
     recipe = Path(__file__).resolve().parent
+    preview = args.channel == "preview"
+    pins = recipe / "preview" if preview else recipe
     source = args.source.resolve()
-    metadata = json.loads((recipe / "source.json").read_text())
+    metadata = json.loads((pins / "source.json").read_text())
+    if metadata["upstreamTag"].startswith("preview-") != preview:
+        parser.error("release channel does not match the pinned upstream tag")
     mod = source / "Mod"
     required = (
         "modinfo.lua", "modmain.lua", "modworldgenmain.lua",
-        "inject_server_only_mod.lua", "plugins/init.lua", "libInjector.so",
+        "inject_server_only_mod.lua", "libInjector.so",
         "bin64/linux/lib64/libInjector.so",
         "plugins/plugin_core_vm/plugin_core_vm.so",
         "deps/liblua51.so", "deps/liblua51DS.so", "deps/liblua51DS_gengc.so",
         "deps/libfrida-gum.so",
     )
+    if preview:
+        required += ("force_enable_mod.lua", "plugins/package_load.lua", "plugins/plugin_jit_runtime/modmain.lua",
+                     "plugins/plugin_jit_tailcall/modmain.lua")
+        for key in ("core_vm", "jit_runtime", "jit_tailcall"):
+            required += (f"plugins/plugin_{key}/plugin.json", f"plugins/plugin_{key}/modinfo.lua")
+    else:
+        required += ("plugins/init.lua",)
     for name in required:
         if not (mod / name).is_file():
             parser.error(f"missing built file: {name}")
@@ -47,6 +59,9 @@ def main():
             continue
         if any(p in {"windows", "osx", ".git", "__pycache__"} for p in relative.parts):
             continue
+        if preview and (any(p.startswith(".") for p in relative.parts)
+                        or path.suffix.lower() in {".log", ".tmp", ".lock"}):
+            continue
         # A reused checkout can retain outputs from older CMake target lists.
         if any(p in {"plugin_network_sim", "plugin_sim_lagcomp"} for p in relative.parts):
             continue
@@ -56,21 +71,28 @@ def main():
             parser.error(f"file resolves outside the source tree: {relative}")
         files[relative.as_posix()] = path.read_bytes()  # Dereference library aliases.
 
-    patches = {p.name: sha256(p) for p in sorted(recipe.glob("*.patch"))}
+    patches = {p.name: sha256(p) for p in (pins / "debian12.patch", recipe / "luajit-source-date.patch")}
     provenance = dict(
         version=metadata["version"], revision=metadata["revision"],
         upstream="fesily/DontStarveLuaJIT2", upstreamCommit=metadata["commit"],
         upstreamTag=metadata["upstreamTag"], luajitCommit=metadata["luajitCommit"],
         vcpkgCommit=metadata["vcpkgCommit"], fridaCommit=metadata["fridaCommit"],
-        platform="linux-amd64", distribution="compatibility", baseline="debian-12",
+        platform="linux-amd64", distribution=args.channel, baseline="debian-12",
         sourceDateEpoch=metadata["sourceDateEpoch"], patches=patches,
     )
+    if preview:
+        provenance.update(fridaVersion=metadata["fridaVersion"],
+                          fridaDevkitSHA256=metadata["fridaDevkitSHA256"])
     files["dst_admin_build.json"] = (json.dumps(provenance, indent=2) + "\n").encode()
+    vendor = source / "3rd" if preview else source
     license_roots = {
-        "injector": source, "luajit": source / "luajit",
-        "frida-gum": source / "3rd/frida-gum-src", "nucleus": source / "3rd/nucleus",
-        "lua51": source / "src/lua51", "lua51original": source / "src/lua51original",
+        "injector": source, "luajit": vendor / "luajit",
+        "frida-gum": source / "3rd/frida-gum-src",
+        "lua51": source / "src/lua51",
+        "lua51original": (vendor if preview else source / "src") / "lua51original",
     }
+    if not preview:
+        license_roots["nucleus"] = source / "3rd/nucleus"
     for name, root in license_roots.items():
         for path in sorted(root.iterdir()):
             if path.is_file() and path.name.lower().startswith(("license", "copyright", "copying")):
@@ -101,7 +123,7 @@ def main():
     manifest = [{"file": args.output.name, "release": dict(
         version=metadata["version"], revision=metadata["revision"], sha256=digest,
         size=args.output.stat().st_size, id=digest, os="linux", arch="amd64",
-        channel="compatibility",
+        channel=args.channel,
     )}]
     args.output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest, indent=2))
