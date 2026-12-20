@@ -43,6 +43,7 @@ type Response struct {
 	Ref         string           `yaml:"$ref"`
 }
 type Operation struct {
+	PanelOnly        bool                `yaml:"x-dst-panel-only" json:"-"`
 	StrictArguments  bool                `yaml:"x-dst-strict-arguments" json:"-"`
 	Followups        []ResultLink        `yaml:"x-dst-result-reads" json:"-"`
 	Authorization    ExecutionPolicy     `yaml:"x-dst-access" json:"-"`
@@ -202,7 +203,7 @@ func (op *Operation) Mutation() bool {
 	return op.Method != "GET" && op.Method != "HEAD" && op.Method != "OPTIONS"
 }
 func (op *Operation) Callable() bool {
-	return op.Transport != "identity" && op.Transport != "assistant"
+	return !op.PanelOnly && op.Transport != "identity" && op.Transport != "assistant"
 }
 func (op *Operation) ContentType() string {
 	for _, kind := range []string{"application/json", "multipart/form-data", "application/octet-stream"} {

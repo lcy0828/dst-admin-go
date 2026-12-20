@@ -24,7 +24,9 @@ func main() {
 	coverage := []map[string]any{}
 	for _, op := range c.Operations() {
 		reason := ""
-		if !op.Callable() {
+		if op.PanelOnly {
+			reason = "panel-only operation"
+		} else if !op.Callable() {
 			reason = "identity/model transport; intentionally not a business tool"
 		} else if strings.Contains(op.Path, "/bot/") {
 			reason = "legacy task facade; original endpoints remain available"

@@ -13,17 +13,28 @@ const (
 )
 
 // Policies are compiled from the native API definition, not a second operation list.
-func (p Principal) operationPolicy(id string) string {
+func (p Principal) operation(id string) *apicontract.Operation {
 	catalog := p.catalog
 	if catalog == nil {
 		catalog, _ = apicontract.Default()
 	}
 	if catalog != nil {
-		if op, ok := catalog.Operation(id); ok && op.Callable() {
-			return op.ExecutionPolicy().Profile
-		}
+		op, _ := catalog.Operation(id)
+		return op
+	}
+	return nil
+}
+
+func (p Principal) operationPolicy(id string) string {
+	if op := p.operation(id); op != nil && op.Callable() {
+		return op.ExecutionPolicy().Profile
 	}
 	return ""
+}
+
+func (p Principal) allowsExposure(id string) bool {
+	op := p.operation(id)
+	return op == nil || !op.PanelOnly && (!op.ExecutionPolicy().PanelWide || p.AllowsGlobalTasks())
 }
 
 func (p Principal) Restricted() bool {
@@ -42,6 +53,9 @@ func (p Principal) AllowsRoom(room string) bool {
 	return p.Profile == "" || p.Profile == ProfilePanelManage
 }
 func (p Principal) AllowsOperation(id, room string) bool {
+	if !p.allowsExposure(id) {
+		return false
+	}
 	if id == "getBotProtocol" || id == "queryBotTask" || id == "getBotTask" {
 		return true
 	}
@@ -73,6 +87,9 @@ func (p Principal) AllowsGlobalTasks() bool { return !p.Restricted() || p.compan
 func (p Principal) AllowsTool(name string) bool {
 	if strings.HasPrefix(name, apicontract.ToolPrefix) {
 		id := strings.TrimPrefix(name, apicontract.ToolPrefix)
+		if !p.allowsExposure(id) {
+			return false
+		}
 		if id == "getBotProtocol" || id == "queryBotTask" || id == "getBotTask" || id == "prepareBotTask" || id == "executeBotTask" {
 			return p.AllowsOperation(id, "")
 		}

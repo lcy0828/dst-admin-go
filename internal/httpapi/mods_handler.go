@@ -20,6 +20,7 @@ import (
 	"dont/internal/operationlease"
 	"dont/internal/operationprogress"
 	"dont/internal/requesttiming"
+	"dont/internal/roomops"
 	"dont/internal/rooms"
 	"dont/internal/runtimedriver"
 	"dont/internal/runtimeguard"
@@ -127,6 +128,7 @@ func (h *ModHandler) ConfigureRoomInstaller(installer modRoomInstaller) {
 }
 
 func (h *ModHandler) Register(v2 *gin.RouterGroup) {
+	h.registerModHistory(v2)
 	v2.GET("/mods/search", h.search)
 	v2.GET("/mods/metadata", h.metadata)
 	v2.GET("/mods/library", h.library)
@@ -134,6 +136,9 @@ func (h *ModHandler) Register(v2 *gin.RouterGroup) {
 	v2.POST("/mods/library/:modId/actions/update", h.updateLibrary)
 	v2.GET("/mods/:modId", h.details)
 	v2.GET("/runtime-targets/:targetId/installations/:installationId/mods", h.installationInventory)
+	v2.GET("/runtime-targets/:targetId/installations/:installationId/mods/:modId/versions", h.modFileVersions)
+	v2.POST("/runtime-targets/:targetId/installations/:installationId/mods/:modId/actions/upload", h.uploadInstallationMod)
+	v2.POST("/runtime-targets/:targetId/installations/:installationId/mods/:modId/actions/restore-version", h.restoreInstallationModVersion)
 	v2.POST("/runtime-targets/:targetId/installations/:installationId/mods/:modId/actions/download", h.downloadInstallationMod)
 	v2.POST("/runtime-targets/:targetId/installations/:installationId/mods/:modId/actions/update", h.updateInstallationMod)
 	v2.POST("/runtime-targets/:targetId/installations/:installationId/mods/actions/update-outdated", h.updateOutdatedInstallationMods)
@@ -881,6 +886,7 @@ func modJobError(err error) *jobs.Error {
 		code = "TOPOLOGY_CHANGED"
 		message = "Mod 配置的运行位置已改变，请刷新后重试"
 	case errors.Is(err, modpublication.ErrConflict),
+		errors.Is(err, roomops.ErrBusy),
 		errors.Is(err, operationlease.ErrBusy),
 		errors.Is(err, modcontrol.ErrPublicationState):
 		code = "MOD_PUBLICATION_CONFLICT"
@@ -968,6 +974,16 @@ func modFailure(c *gin.Context, err error) {
 	var conflict *mods.RevisionConflictError
 	var network *mods.NetworkError
 	switch {
+	case errors.Is(err, modcontrol.ErrHistoryNotFound):
+		Failure(c, http.StatusNotFound, "MOD_HISTORY_NOT_FOUND", modcontrol.ErrHistoryNotFound.Error(), nil)
+	case errors.Is(err, modcontrol.ErrHistoryUnavailable):
+		Failure(c, http.StatusServiceUnavailable, "MOD_HISTORY_UNAVAILABLE", modcontrol.ErrHistoryUnavailable.Error(), nil)
+	case errors.Is(err, modcontrol.ErrHistoryTooLarge):
+		Failure(c, http.StatusRequestEntityTooLarge, "MOD_HISTORY_TOO_LARGE", modcontrol.ErrHistoryTooLarge.Error(), nil)
+	case errors.Is(err, modcontrol.ErrPresetLimit):
+		Failure(c, http.StatusConflict, "MOD_PRESET_LIMIT", modcontrol.ErrPresetLimit.Error(), nil)
+	case errors.Is(err, modcontrol.ErrRestoreChanged):
+		Failure(c, http.StatusConflict, "MOD_RESTORE_CHANGED", modcontrol.ErrRestoreChanged.Error(), nil)
 	case errors.As(err, &network):
 		status := http.StatusBadGateway
 		if network.Code == "WORKSHOP_ITEM_UNAVAILABLE" {
@@ -1007,6 +1023,7 @@ func modFailure(c *gin.Context, err error) {
 		errors.Is(err, topology.ErrRevisionConflict):
 		Failure(c, http.StatusConflict, "TOPOLOGY_CHANGED", "Mod 配置的运行位置已改变，请刷新后重试", nil)
 	case errors.Is(err, modpublication.ErrConflict),
+		errors.Is(err, roomops.ErrBusy),
 		errors.Is(err, operationlease.ErrBusy),
 		errors.Is(err, modcontrol.ErrPublicationState):
 		Failure(c, http.StatusConflict, "MOD_PUBLICATION_CONFLICT", "另一个操作正在修改相同房间或安装，请稍后重试", nil)

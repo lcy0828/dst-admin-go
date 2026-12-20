@@ -71,6 +71,8 @@
 | --- | --- |
 | `operationId`、summary、description、参数和响应 | 自动收录、检索、输入输出校验 |
 | `x-dst-access` | 服务端执行策略：profile、access、confirmation、category；通用执行器用 executor 标明工作台/脚本边界 |
+| `x-dst-access.panelWide` | 设为 `true` 时要求全局管理权限，适用于跨房间方案和共享安装。普通限房间密钥无法调用。受信任的机器人维护者须有明确的全局授权，房间过滤仍生效。 |
+| `x-dst-panel-only` | 设为 `true` 时只接受已登录的面板会话。即使是管理员密钥也不能从 REST、MCP 或机器人调用。例如上传本地模组 ZIP。 |
 | `x-dst-intent` | 可选中文用途、别名和例句；缺少时仍从原接口生成可搜索信息 |
 | `x-dst-strict-arguments` | 设为 `true` 时，MCP 保留原始参数，拒绝重复字段和多余 JSON 文档，避免默认值覆盖用户未提交的字段。适用于最多 8 层的参数对象。 |
 | Schema 的 `x-dst-reference` | 可选公共引用类型，如 room、world、player；常见 ID 参数名继续兼容 |

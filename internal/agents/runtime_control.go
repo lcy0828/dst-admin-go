@@ -17,13 +17,13 @@ func (s *Service) ExecuteRuntime(ctx context.Context, targetID string, request s
 	}
 	agentID := strings.TrimPrefix(targetID, "agent:")
 	finishAgent := requesttiming.Start(ctx, "controller.agent_metadata")
-	// The vault driver already resolved the installation at the beginning
-	// of this transfer. Check its latest synchronized row without triggering
+	// The vault driver and the first Mod upload chunk already resolved
+	// the installation. Check its latest synchronized row without triggering
 	// a fleet-wide inventory refresh and database write for every 256 KiB.
 	var agent Agent
 	var err error
 	vault := request.Action == shared.RuntimeActionVaultRead || request.Action == shared.RuntimeActionVaultWrite
-	if vault {
+	if vault || request.Action == shared.RuntimeActionModFileWrite && request.Mod != nil && request.Mod.Offset > 0 {
 		if !agentIDPattern.MatchString(agentID) {
 			finishAgent()
 			return RuntimeExecutionResult{}, ErrAgentNotFound
@@ -31,6 +31,7 @@ func (s *Service) ExecuteRuntime(ctx context.Context, targetID string, request s
 		agent, err = s.store.Agent(agentID)
 		// Store.Agent returns the raw snapshot. Resolve the installation list
 		// from it, without falling back to the default runtime configuration.
+		agent.InstallationRegistrySupported = runtimeInstallationRegistrySupported(agent.Details)
 		agent.Installations = advertisedRuntimeInstallations(agent.Details)
 	} else {
 		agent, err = s.Agent(agentID)
@@ -139,6 +140,8 @@ func runtimeCapability(action shared.RuntimeAction) string {
 		shared.RuntimeActionRestoreBegin, shared.RuntimeActionRestoreWrite, shared.RuntimeActionRestorePrepare,
 		shared.RuntimeActionRestorePublish, shared.RuntimeActionRestoreRollback, shared.RuntimeActionRestoreComplete:
 		return "runtime.backup.v1"
+	case shared.RuntimeActionModFileVersions, shared.RuntimeActionModFileWrite, shared.RuntimeActionModFileApply, shared.RuntimeActionModFilePreserve:
+		return shared.ModFileVersionsCapability
 	case shared.RuntimeActionModFetch:
 		return "runtime.mods.fetch.v2"
 	case shared.RuntimeActionModDownload:

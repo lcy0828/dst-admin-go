@@ -14,6 +14,16 @@ import (
 	"dont/shared"
 )
 
+type restartHistoryProbe struct {
+	attempts  [][]string
+	confirmed [][]string
+}
+
+func (p *restartHistoryProbe) PrepareRestartHistory(_ context.Context, _ string, ids []string) func(context.Context) {
+	p.attempts = append(p.attempts, ids)
+	return func(context.Context) { p.confirmed = append(p.confirmed, ids) }
+}
+
 type restartWorldCatalog []rooms.World
 
 func (w restartWorldCatalog) Worlds(string) ([]rooms.World, error) { return w, nil }
@@ -82,8 +92,18 @@ func TestRestartSelectsOnlyRunningWorldsAndReportsFailure(t *testing.T) {
 			}
 			var updates []operationprogress.Update
 			ctx := operationprogress.WithReporter(context.Background(), func(update operationprogress.Update) { updates = append(updates, update) })
-			err := NewWorldRestarter(worlds, operations).RestartRunningWorlds(ctx, "room", "job")
+			probe := &restartHistoryProbe{}
+			restarter := NewWorldRestarter(worlds, operations)
+			restarter.ConfigureHistory(probe)
+			err := restarter.RestartRunningWorlds(ctx, "room", "job")
 			wantError := scenario == "unknown" || scenario == "read-error" || scenario == "partial-failure"
+			if wantError || len(want) == 0 {
+				if len(probe.confirmed) > 0 || len(want) == 0 && len(probe.attempts) > 0 {
+					t.Fatal("failed or stopped worlds captured", probe)
+				}
+			} else if !reflect.DeepEqual(probe.confirmed, [][]string{want}) {
+				t.Fatal(probe)
+			}
 			if (err != nil) != wantError || !reflect.DeepEqual(operations.selected, want) {
 				t.Fatalf("selected=%v want=%v err=%v", operations.selected, want, err)
 			}
@@ -131,7 +151,10 @@ func TestRestartRetainsLogStagesAndDoesNotTurnUnconfirmedStartupIntoReady(t *tes
 	}
 	var updates []operationprogress.Update
 	ctx := operationprogress.WithReporter(context.Background(), func(update operationprogress.Update) { updates = append(updates, update) })
-	if err := NewWorldRestarter(worlds, operations).RestartRunningWorlds(ctx, "room", "job"); !errors.Is(err, ErrRestartUncertain) {
+	probe := &restartHistoryProbe{}
+	restarter := NewWorldRestarter(worlds, operations)
+	restarter.ConfigureHistory(probe)
+	if err := restarter.RestartRunningWorlds(ctx, "room", "job"); !errors.Is(err, ErrRestartUncertain) || len(probe.confirmed) != 0 {
 		t.Fatal(err)
 	}
 	if updates[2].Worlds[0].Stage != "loading_world" || updates[2].Worlds[1].Stage != "loading_mods" {
@@ -150,6 +173,8 @@ func TestRestartRetryOnlyResumesFailedWorldEvenIfItIsNowStopped(t *testing.T) {
 	worlds := restartWorldCatalog{{ID: "Master", Name: "Master"}, {ID: "Caves", Name: "Caves"}}
 	operations := &restartWorldOperations{states: map[string]shards.RuntimeStatus{"Master": {State: shards.RuntimeRunning}, "Caves": {State: shards.RuntimeRunning}}, failWorld: "Caves"}
 	restarter := NewWorldRestarter(worlds, operations)
+	probe := &restartHistoryProbe{}
+	restarter.ConfigureHistory(probe)
 	var saved []RestartWorld
 	record := func(states []RestartWorld) error { saved = append([]RestartWorld{}, states...); return nil }
 	ctx := context.WithValue(context.Background(), restartTrackingKey{}, restartTracking{record: record})
@@ -164,6 +189,9 @@ func TestRestartRetryOnlyResumesFailedWorldEvenIfItIsNowStopped(t *testing.T) {
 	ctx = context.WithValue(context.Background(), restartTrackingKey{}, restartTracking{previous: saved, record: record})
 	if err := restarter.RestartRunningWorlds(ctx, "room", "retry"); err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(probe.confirmed, [][]string{{"Caves"}}) {
+		t.Fatal(probe)
 	}
 	if !reflect.DeepEqual(operations.selected, []string{"Caves"}) || saved[1].Status != "ready" {
 		t.Fatal(operations.selected, saved)

@@ -34,13 +34,22 @@ type restartTracking struct {
 	record   func([]RestartWorld) error
 }
 
+type RestartHistory interface {
+	PrepareRestartHistory(context.Context, string, []string) func(context.Context)
+}
+
 type WorldRestarter struct {
+	history    RestartHistory
 	rooms      worldCatalog
 	operations worldOperations
 }
 
 func NewWorldRestarter(catalog worldCatalog, operations worldOperations) *WorldRestarter {
 	return &WorldRestarter{rooms: catalog, operations: operations}
+}
+
+func (r *WorldRestarter) ConfigureHistory(history RestartHistory) {
+	r.history = history
 }
 
 // Reuse ordinary room restart semantics, including shard ordering, operation
@@ -95,6 +104,13 @@ func (r *WorldRestarter) RestartRunningWorlds(ctx context.Context, roomID, jobID
 	}
 	targets, run, err := r.operations.PlanWithOptions(shards.ActionRestart, roomID, ids, shards.PlanOptions{PreserveRuntimeMode: true})
 	if err != nil {
+		return errors.Join(ErrRestartNotStarted, err)
+	}
+	var recordReady func(context.Context)
+	if r.history != nil {
+		recordReady = r.history.PrepareRestartHistory(ctx, roomID, ids)
+	}
+	if err := ctx.Err(); err != nil {
 		return errors.Join(ErrRestartNotStarted, err)
 	}
 	for i := range states {
@@ -174,6 +190,9 @@ func (r *WorldRestarter) RestartRunningWorlds(ctx context.Context, roomID, jobID
 	}
 	if len(failures) > 0 {
 		return errors.Join(append([]error{ErrRestartIncomplete}, failures...)...)
+	}
+	if recordReady != nil {
+		recordReady(ctx)
 	}
 	return nil
 }

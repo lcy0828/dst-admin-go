@@ -17,6 +17,7 @@ import (
 	"dont/internal/operationlease"
 	"dont/internal/operationprogress"
 	"dont/internal/requesttiming"
+	"dont/internal/roomops"
 	"dont/internal/rooms"
 	"dont/internal/runtimefiles"
 	"dont/internal/topology"
@@ -26,6 +27,7 @@ import (
 )
 
 type Service struct {
+	history            *HistoryStore
 	source             *SnapshotSource
 	mods               ModCatalog
 	coordinator        PublicationCoordinator
@@ -367,6 +369,15 @@ func requireExpectedRevisions(prepared proposal) error {
 }
 
 func (s *Service) applyPreparedOverrides(ctx context.Context, prepared proposal, expectedTopologyRevision string) (mods.ConfigApplyResult, error) {
+	ctx, release, err := roomops.Acquire(ctx, prepared.roomID)
+	if err != nil {
+		return mods.ConfigApplyResult{}, err
+	}
+	defer release()
+	return s.writePreparedOverrides(ctx, prepared, expectedTopologyRevision, nil)
+}
+
+func (s *Service) writePreparedOverrides(ctx context.Context, prepared proposal, expectedTopologyRevision string, restore *fileRestore) (mods.ConfigApplyResult, error) {
 	started := time.Now()
 	if s.configuration == nil {
 		return mods.ConfigApplyResult{}, errors.New("Mod 配置发布器未配置")
@@ -379,14 +390,39 @@ func (s *Service) applyPreparedOverrides(ctx context.Context, prepared proposal,
 	if err := s.checkTopologyRevision(snapshotCtx, prepared.roomID, expectedTopologyRevision, snapshot.placements.TopologyRevision); err != nil {
 		return mods.ConfigApplyResult{}, err
 	}
-	worldIDs := make([]string, 0, len(prepared.worldIDs))
-	for worldID := range prepared.worldIDs {
-		worldIDs = append(worldIDs, worldID)
+	if restore != nil {
+		files, revision := s.restoreFilePlan(ctx, restore.entry, snapshot)
+		if revision == "" || revision != restore.expected || snapshot.placements.TopologyRevision != expectedTopologyRevision {
+			return mods.ConfigApplyResult{}, ErrRestoreChanged
+		}
+		for _, file := range files {
+			for _, id := range file.AffectedRoomIDs {
+				if !restore.lockedRooms[id] {
+					return mods.ConfigApplyResult{}, ErrRestoreChanged
+				}
+			}
+		}
+		restore.files = files
 	}
-	sort.Strings(worldIDs)
+	worldIDs := snapshot.selectedIDs()
 	result := mods.ConfigApplyResult{WorldIDs: append([]string(nil), worldIDs...), Revisions: make(map[string]string, len(worldIDs))}
+	entryID, err := s.protectModConfiguration(prepared, snapshot)
+	if err != nil {
+		return result, err
+	}
+	if restore != nil {
+		if err := restore.run(ctx, s.installer.(retainedFiles)); err != nil {
+			return result, err
+		}
+	}
 	preparedAt := time.Now()
 	result.PublishedTargets, err = s.configuration.PublishModOverrides(ctx, prepared.roomID, snapshot.overrides)
+	if err == nil && result.PublishedTargets != len(snapshot.overrides) {
+		err = errors.New("模组配置写入回执不完整，请重新读取")
+	}
+	if err == nil {
+		s.markHistoryApplied(entryID)
+	}
 	level := "INFO"
 	if err != nil {
 		level = "ERROR"
@@ -476,10 +512,29 @@ func (s *Service) Publish(ctx context.Context, sourceJobID, roomID string, reque
 	if !plan.Ready {
 		return modpublication.Publication{}, modpublication.ErrPreviewBlocked
 	}
-	return s.coordinator.Publish(withPublicationSnapshot(ctx, prepared), modpublication.PublishRequest{
-		ID: uuid.NewString(), SourceJobID: strings.TrimSpace(sourceJobID), Plan: plan, Activation: request.Activation,
+	return s.publishWithHistory(ctx, snapshotCtx, prepared, plan, sourceJobID, request.Activation)
+}
+
+func (s *Service) publishWithHistory(ctx, snapshotCtx context.Context, prepared proposal, plan modpublication.Plan, sourceJobID string, activation modpublication.ActivationPolicy) (modpublication.Publication, error) {
+	var entryID string
+	if s.history != nil && len(prepared.worldIDs) > 0 && prepared.action != "reconcile" {
+		snapshot, err := s.source.load(snapshotCtx)
+		if err != nil {
+			return modpublication.Publication{}, err
+		}
+		entryID, err = s.protectModConfiguration(prepared, snapshot)
+		if err != nil {
+			return modpublication.Publication{}, err
+		}
+	}
+	publication, err := s.coordinator.Publish(withPublicationSnapshot(ctx, prepared), modpublication.PublishRequest{
+		ID: uuid.NewString(), SourceJobID: strings.TrimSpace(sourceJobID), Plan: plan, Activation: activation,
 		SkipProtectionBackup: true,
 	})
+	if err == nil && publication.Status == modpublication.StatusSucceeded {
+		s.markHistoryApplied(entryID)
+	}
+	return publication, err
 }
 
 func (s *Service) Activate(ctx context.Context, sourceJobID, publicationID string, policy modpublication.ActivationPolicy) (modpublication.Publication, error) {
@@ -520,14 +575,17 @@ func (s *Service) Retry(ctx context.Context, sourceJobID, publicationID string) 
 	default:
 		return current, ErrPublicationState
 	}
-	overrides := make(map[string][]byte)
+	prepared := proposal{roomID: current.RoomID, action: "apply", worldIDs: map[string]bool{}, overrides: map[string][]byte{}}
 	for _, target := range current.Plan.Targets {
 		for _, world := range target.Worlds {
-			overrides[world.RoomID+"\x00"+world.WorldID] = append([]byte(nil), world.ModOverrides...)
+			prepared.overrides[world.RoomID+"\x00"+world.WorldID] = append([]byte(nil), world.ModOverrides...)
+			if world.RoomID == current.RoomID {
+				prepared.worldIDs[world.WorldID] = true
+			}
 		}
 	}
-	prepared := proposal{roomID: current.RoomID, overrides: overrides, worldIDs: map[string]bool{}}
-	plan, err := s.coordinator.Preview(withPublicationSnapshot(ctx, prepared), current.RoomID)
+	snapshotCtx := withPublicationSnapshot(ctx, prepared)
+	plan, err := s.coordinator.Preview(snapshotCtx, current.RoomID)
 	if err != nil {
 		return modpublication.Publication{}, err
 	}
@@ -540,10 +598,7 @@ func (s *Service) Retry(ctx context.Context, sourceJobID, publicationID string) 
 	if !plan.Ready {
 		return modpublication.Publication{}, modpublication.ErrPreviewBlocked
 	}
-	return s.coordinator.Publish(withPublicationSnapshot(ctx, prepared), modpublication.PublishRequest{
-		ID: uuid.NewString(), SourceJobID: strings.TrimSpace(sourceJobID), Plan: plan, Activation: current.Activation.Policy,
-		SkipProtectionBackup: true,
-	})
+	return s.publishWithHistory(ctx, snapshotCtx, prepared, plan, sourceJobID, current.Activation.Policy)
 }
 
 func (s *Service) Get(publicationID string) (modpublication.Publication, error) {

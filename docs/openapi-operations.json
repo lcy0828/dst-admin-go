@@ -1,5 +1,5 @@
 {
-  "operationsSHA256": "58ebe365db60c20373b0d26488a533055b09a68e411b181a2b6e24418d64346e",
+  "operationsSHA256": "f89ff035fed474bf75b1c5b4ef269a312cd43e6971c0a69fc362b153a2ee3278",
   "operations": [
     {
       "operationId": "activateModPublication",
@@ -194,6 +194,21 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Create a protection backup and atomically apply cluster.ini through a persistent job"
+    },
+    {
+      "operationId": "applyRoomModRestore",
+      "method": "POST",
+      "path": "/rooms/{roomId}/mod-history/{entryId}/actions/apply",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "mod",
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Restore selected world mod configurations with revision checks"
     },
     {
       "operationId": "applyRoomModUpdateNow",
@@ -902,6 +917,19 @@
       "risk": "high",
       "runtime": "any",
       "title": "Delete backup artifacts after confirming the backup name and checking recovery references"
+    },
+    {
+      "operationId": "deleteModPreset",
+      "method": "DELETE",
+      "path": "/mod-presets/{entryId}",
+      "transport": "json",
+      "tags": [
+        "mod"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Delete one saved mod preset without changing any world"
     },
     {
       "operationId": "deleteNotificationChannel",
@@ -3112,6 +3140,19 @@
       "title": "List durable distributed game release and recovery records"
     },
     {
+      "operationId": "listInstallationModVersions",
+      "method": "GET",
+      "path": "/runtime-targets/{targetId}/installations/{installationId}/mods/{modId}/versions",
+      "transport": "json",
+      "tags": [
+        "mod"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Read current and retained files for a mod on one installation"
+    },
+    {
       "operationId": "listJobs",
       "method": "GET",
       "path": "/jobs",
@@ -3278,6 +3319,20 @@
       "risk": "low",
       "runtime": "any",
       "title": "List successful, running, and failed map generations without hiding the last usable map"
+    },
+    {
+      "operationId": "listRoomModHistory",
+      "method": "GET",
+      "path": "/rooms/{roomId}/mod-history",
+      "transport": "json",
+      "tags": [
+        "mod",
+        "room"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "List room configuration history and reusable mod presets"
     },
     {
       "operationId": "listRoomModPublications",
@@ -3908,6 +3963,21 @@
       "title": "Build an immutable Placement-aware Mod publication plan without changing any node"
     },
     {
+      "operationId": "previewRoomModRestore",
+      "method": "POST",
+      "path": "/rooms/{roomId}/mod-history/{entryId}/preview",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "mod",
+        "room"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Compare one previous configuration or preset to selected worlds"
+    },
+    {
       "operationId": "previewRoomTopology",
       "method": "POST",
       "path": "/rooms/{roomId}/topology/preview",
@@ -4465,6 +4535,20 @@
       "title": "Create a protection set, then restore and publish every Shard atomically"
     },
     {
+      "operationId": "restoreInstallationModVersion",
+      "method": "POST",
+      "path": "/runtime-targets/{targetId}/installations/{installationId}/mods/{modId}/actions/restore-version",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "mod"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Restore one retained mod file version on a shared installation"
+    },
+    {
       "operationId": "restoreRoomRecovery",
       "method": "POST",
       "path": "/rooms/recovery/{recoveryName}/actions/restore",
@@ -4749,6 +4833,21 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Save administrator setup progress without changing game or save data"
+    },
+    {
+      "operationId": "saveRoomModPreset",
+      "method": "POST",
+      "path": "/rooms/{roomId}/mod-presets",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "mod",
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Save the current mod configurations of all worlds as a reusable preset"
     },
     {
       "operationId": "saveSoftwareUpdateSettings",
@@ -5636,6 +5735,20 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Upload a versioned Go Agent binary for page-controlled upgrades"
+    },
+    {
+      "operationId": "uploadInstallationMod",
+      "method": "POST",
+      "path": "/runtime-targets/{targetId}/installations/{installationId}/mods/{modId}/actions/upload",
+      "contentType": "multipart/form-data",
+      "transport": "multipart",
+      "tags": [
+        "mod"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Install or replace a trusted local mod ZIP on one installation"
     },
     {
       "operationId": "uploadLuaJITPackage",

@@ -100,7 +100,8 @@ func (p *Planner) Preview(ctx context.Context, roomID string) (Plan, error) {
 			targets[targetKey] = target
 		}
 		worldPlan := WorldPlan{
-			RoomID: world.RoomID, RoomDirectory: world.RoomDirectory, WorldID: world.WorldID,
+			OriginalSHA256: world.OriginalSHA256,
+			RoomID:         world.RoomID, RoomDirectory: world.RoomDirectory, WorldID: world.WorldID,
 			WorldDirectory: world.WorldDirectory, IsMaster: world.IsMaster, ModOverrides: append([]byte(nil), world.ModOverrides...),
 		}
 		for _, requirement := range world.Mods {
@@ -207,6 +208,7 @@ func (p *Planner) finishTarget(ctx context.Context, target *TargetPlan) error {
 
 func calculatePlanHash(plan Plan) (string, error) {
 	type canonicalWorld struct {
+		OriginalSHA256                                               string `json:",omitempty"`
 		RoomID, RoomDirectory, WorldID, WorldDirectory, ConfigSHA256 string
 		Mods                                                         []ContentArtifact
 	}
@@ -225,7 +227,8 @@ func calculatePlanHash(plan Plan) (string, error) {
 		item := canonicalTarget{TargetID: target.TargetID, NodeID: target.NodeID, InstallationID: target.InstallationID, Mods: canonicalArtifacts(target.Mods)}
 		for _, world := range target.Worlds {
 			item.Worlds = append(item.Worlds, canonicalWorld{
-				RoomID: world.RoomID, RoomDirectory: world.RoomDirectory, WorldID: world.WorldID,
+				OriginalSHA256: world.OriginalSHA256,
+				RoomID:         world.RoomID, RoomDirectory: world.RoomDirectory, WorldID: world.WorldID,
 				WorldDirectory: world.WorldDirectory, ConfigSHA256: hashBytes(world.ModOverrides), Mods: canonicalArtifacts(world.Mods),
 			})
 		}
@@ -277,7 +280,7 @@ func validatePlan(plan Plan) error {
 		}
 		desiredUnion := make(map[string]string)
 		for _, world := range target.Worlds {
-			if !validID(world.RoomID) || !safeComponent(world.RoomDirectory) || !validID(world.WorldID) || !safeComponent(world.WorldDirectory) || len(world.ModOverrides) > 8<<20 || strings.IndexByte(string(world.ModOverrides), 0) >= 0 {
+			if !validID(world.RoomID) || !safeComponent(world.RoomDirectory) || !validID(world.WorldID) || !safeComponent(world.WorldDirectory) || world.OriginalSHA256 != "" && !validSHA(world.OriginalSHA256) || len(world.ModOverrides) > 8<<20 || strings.IndexByte(string(world.ModOverrides), 0) >= 0 {
 				return ErrInvalidInput
 			}
 			worldKey := worldKey(world.RoomID, world.WorldID)
@@ -354,7 +357,7 @@ func sameBlockers(first, second []Blocker) bool {
 }
 
 func validateWorld(world ManagedWorld) error {
-	if !validID(world.RoomID) || !safeComponent(world.RoomDirectory) || !validID(world.WorldID) || !safeComponent(world.WorldDirectory) || len(world.ModOverrides) > 8<<20 {
+	if !validID(world.RoomID) || !safeComponent(world.RoomDirectory) || !validID(world.WorldID) || !safeComponent(world.WorldDirectory) || world.OriginalSHA256 != "" && !validSHA(world.OriginalSHA256) || len(world.ModOverrides) > 8<<20 {
 		return ErrInvalidInput
 	}
 	seen := make(map[string]bool)

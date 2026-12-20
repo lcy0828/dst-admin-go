@@ -58,7 +58,7 @@ func (s *ContentSource) Resolve(ctx context.Context, requirement modpublication.
 	defer s.mu.Unlock()
 	metadata := moddistribution.Metadata{}
 	artifact := modpublication.ContentArtifact{}
-	if s.workshopManifestPath != "" {
+	if s.workshopManifestPath != "" && !moddistribution.WorkshopFilesRestored(s.workshopRoot, requirement.WorkshopID) {
 		item, exists, manifestErr := mods.ReadWorkshopManifestItem(s.workshopManifestPath, requirement.WorkshopID)
 		if manifestErr != nil {
 			return artifact, manifestErr

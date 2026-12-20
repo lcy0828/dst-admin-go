@@ -118,6 +118,15 @@ func TestAIRoutesKeepSessionCSRFAndBearerBoundaries(t *testing.T) {
 	if out.Code != 200 {
 		t.Fatal("administrator Bearer could not use shared REST", out.Code, out.Body)
 	}
+	upload := httptest.NewRequest("POST", "/api/v2/runtime-targets/local/installations/default/mods/local:example/actions/upload", nil)
+	upload.Host = req.Host
+	upload.Header.Set("Authorization", "Bearer "+token.Data.Secret)
+	upload.Header.Set("Idempotency-Key", uuid.NewString())
+	denied := httptest.NewRecorder()
+	router.ServeHTTP(denied, upload)
+	if denied.Code != 403 || !strings.Contains(denied.Body.String(), "AI_SCOPE_DENIED") {
+		t.Fatal("mod ZIP upload must require a panel session even for administrator tokens", denied.Code, denied.Body)
+	}
 	if out := write("DELETE", "/api/v2/system/ai/tokens/"+token.Data.Token.ID, nil); out.Code != 200 {
 		t.Fatal(out.Code, out.Body)
 	}

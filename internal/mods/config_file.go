@@ -18,6 +18,16 @@ import (
 // bare tables), validates literal AST safety and top-level mod entries, and
 // preserves user comments/indentation unless format is true.
 func NormalizeAndInspectModOverrides(rawContent string, format bool) ([]byte, OverrideSnapshot, []string, error) {
+	return PreviewModOverrides(rawContent, format, nil)
+}
+
+// PreviewModOverrides can switch a group of existing mods with one literal
+// parse and render. The returned document still goes through normal save
+// validation and revision checks when explicitly applied.
+func PreviewModOverrides(rawContent string, format bool, enabledOverrides map[string]*bool) ([]byte, OverrideSnapshot, []string, error) {
+	if enabledOverrides != nil && (len(enabledOverrides) == 0 || len(enabledOverrides) > 512) {
+		return nil, OverrideSnapshot{}, nil, ErrInvalidRequest
+	}
 	normalized, err := luaconfig.NormalizeSource([]byte(rawContent), luaconfig.NormalizeOptions{
 		MaxBytes:       maxLuaBytes,
 		AllowBareTable: true,
@@ -55,10 +65,27 @@ func NormalizeAndInspectModOverrides(rawContent string, format bool) ([]byte, Ov
 	}
 
 	finalData := normalized.Data
+	for id, enabled := range enabledOverrides {
+		ref, valid := ParseReference(id)
+		if !valid || ref.ID != id || enabled == nil {
+			return nil, OverrideSnapshot{}, nil, ErrInvalidRequest
+		}
+		entry, exists := root.stringEntry(ref.DirectoryName)
+		if !exists {
+			return nil, OverrideSnapshot{}, nil, ErrModNotConfigured
+		}
+		if modEnabled(entry) != *enabled {
+			entry.setStringEntry("enabled", boolNode(*enabled))
+			format = true
+		}
+	}
 	if format {
 		rendered, renderErr := renderModOverride(modOverrideDocument{root: root})
 		if renderErr != nil {
 			return nil, OverrideSnapshot{}, nil, renderErr
+		}
+		if int64(len(rendered)) > maxLuaBytes {
+			return nil, OverrideSnapshot{}, nil, ErrFileTooLarge
 		}
 		finalData = rendered
 	}

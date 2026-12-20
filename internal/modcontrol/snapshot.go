@@ -56,6 +56,9 @@ type snapshotState struct {
 }
 
 type runtimeSnapshot struct {
+	before        map[string][]byte
+	room          rooms.Room
+	selected      map[string]rooms.World
 	worlds        []modpublication.ManagedWorld
 	placements    modpublication.PlacementSnapshot
 	roomRevisions map[string]string
@@ -189,7 +192,7 @@ func (s *SnapshotSource) build(ctx context.Context) (runtimeSnapshot, error) {
 	}
 	result := runtimeSnapshot{
 		roomRevisions: make(map[string]string), executions: make(map[string]topology.ExecutionPlacement),
-		contents: make(map[string][]byte),
+		contents: make(map[string][]byte), before: make(map[string][]byte), selected: make(map[string]rooms.World),
 	}
 	resolvedRooms := make([]resolvedRoomSnapshot, 0, len(roomValues))
 	for _, room := range roomValues {
@@ -286,6 +289,12 @@ func (s *SnapshotSource) build(ctx context.Context) (runtimeSnapshot, error) {
 				return runtimeSnapshot{}, fmt.Errorf("read room %s world %s modoverrides.lua: %w", room.ID, world.ID, err)
 			}
 			originalSHA256 := shaHex(content)
+			originalMissing := content == nil
+			if room.ID == request.roomID && request.worldIDs[world.ID] {
+				result.room = room
+				result.selected[world.ID] = world
+				result.before[world.ID] = content
+			}
 			if room.ID == request.roomID && world.ID == request.configurationSourceWorldID {
 				request.configurationSource = append([]byte(nil), content...)
 			}
@@ -361,6 +370,12 @@ func (s *SnapshotSource) build(ctx context.Context) (runtimeSnapshot, error) {
 				// Publication requires a complete document; preserve raw absence
 				// separately for the editor and compare-and-swap digest.
 				managed.ModOverrides = []byte("return {}\n")
+			}
+			// A terminal retry supplies the previous plan's desired bytes.
+			// Bind it to the original disk bytes too, so replay cannot mask
+			// a later manual edit. Keep unchanged legacy plans hash-compatible.
+			if !request.roomOnly && shaHex(managed.ModOverrides) != originalSHA256 && !(originalMissing && string(managed.ModOverrides) == "return {}\n") {
+				managed.OriginalSHA256 = originalSHA256
 			}
 			for _, item := range snapshot.Mods {
 				// Local configuration travels in the complete Lua document. It must

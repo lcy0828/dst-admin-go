@@ -334,6 +334,7 @@ type RuntimeModRequest struct {
 	OperationID        string                    `json:"release_operation_id,omitempty"`
 	WorkshopID         string                    `json:"workshop_id,omitempty"`
 	ExpectedTreeSHA256 string                    `json:"expected_tree_sha256,omitempty"`
+	ProtectedRevisions []string                  `json:"protected_revisions,omitempty"`
 	PeerSubject        string                    `json:"peer_subject,omitempty"`
 	Offset             int64                     `json:"offset,omitempty"`
 	Size               int64                     `json:"size,omitempty"`
@@ -685,6 +686,8 @@ type RuntimeModSchema struct {
 }
 
 type RuntimeModResult struct {
+	FileVersions   *ModFileVersions             `json:"file_versions,omitempty"`
+	FileError      string                       `json:"file_error,omitempty"`
 	Kind           RuntimeModUploadKind         `json:"kind,omitempty"`
 	UploadID       string                       `json:"upload_id,omitempty"`
 	OperationID    string                       `json:"release_operation_id,omitempty"`
@@ -878,7 +881,7 @@ func IsRuntimeAction(value RuntimeAction) bool {
 		RuntimeActionRestoreBegin, RuntimeActionRestoreWrite, RuntimeActionRestorePrepare,
 		RuntimeActionRestorePublish, RuntimeActionRestoreRollback, RuntimeActionRestoreComplete:
 		return true
-	case RuntimeActionModTargetObserve, RuntimeActionModCacheInspect, RuntimeActionModPeerGrant, RuntimeActionModFetch, RuntimeActionModDownload, RuntimeActionModLink, RuntimeActionModUploadBegin, RuntimeActionModUploadWrite, RuntimeActionModUploadCommit,
+	case RuntimeActionModFileVersions, RuntimeActionModFileWrite, RuntimeActionModFileApply, RuntimeActionModFilePreserve, RuntimeActionModTargetObserve, RuntimeActionModCacheInspect, RuntimeActionModPeerGrant, RuntimeActionModFetch, RuntimeActionModDownload, RuntimeActionModLink, RuntimeActionModUploadBegin, RuntimeActionModUploadWrite, RuntimeActionModUploadCommit,
 		RuntimeActionModReleasePlanBegin, RuntimeActionModReleasePlanWrite, RuntimeActionModReleasePlanCommit,
 		RuntimeActionModReleasePrepare, RuntimeActionModReleasePublish, RuntimeActionModReleaseRollback,
 		RuntimeActionModReleaseComplete, RuntimeActionModReleaseState, RuntimeActionModInstallationState, RuntimeActionModFilesObserve, RuntimeActionModFilesInventory, RuntimeActionModSchemaRead, RuntimeActionModOverridesRead:
@@ -916,7 +919,7 @@ func RuntimeActionMutates(value RuntimeAction) bool {
 		RuntimeActionRestoreBegin, RuntimeActionRestoreWrite, RuntimeActionRestorePrepare,
 		RuntimeActionRestorePublish, RuntimeActionRestoreRollback, RuntimeActionRestoreComplete:
 		return true
-	case RuntimeActionModFetch, RuntimeActionModDownload, RuntimeActionModLink, RuntimeActionModUploadBegin, RuntimeActionModUploadWrite, RuntimeActionModUploadCommit,
+	case RuntimeActionModFileWrite, RuntimeActionModFileApply, RuntimeActionModFilePreserve, RuntimeActionModFetch, RuntimeActionModDownload, RuntimeActionModLink, RuntimeActionModUploadBegin, RuntimeActionModUploadWrite, RuntimeActionModUploadCommit,
 		RuntimeActionModReleasePlanBegin, RuntimeActionModReleasePlanWrite, RuntimeActionModReleasePlanCommit,
 		RuntimeActionModReleasePrepare, RuntimeActionModReleasePublish, RuntimeActionModReleaseRollback,
 		RuntimeActionModReleaseComplete:

@@ -326,6 +326,7 @@ type ConfigurationFile struct {
 }
 
 type ConfigurationFilePreviewRequest struct {
+	EnabledOverrides         map[string]*bool  `json:"enabledOverrides,omitempty"`
 	Content                  string            `json:"content"`
 	WorldIDs                 []string          `json:"worldIds,omitempty"`
 	ExpectedRevision         string            `json:"expectedRevision,omitempty"`
@@ -335,14 +336,15 @@ type ConfigurationFilePreviewRequest struct {
 }
 
 type ConfigurationFileModChange struct {
-	ModID         string `json:"modId"`
-	Source        string `json:"source"`
-	DirectoryName string `json:"directoryName"`
-	Name          string `json:"name,omitempty"`
-	PreviewURL    string `json:"previewUrl,omitempty"`
-	Enabled       bool   `json:"enabled"`
-	Operation     string `json:"operation"`
-	Missing       bool   `json:"missing,omitempty"`
+	ChangedKeys   []string `json:"changedKeys,omitempty"`
+	ModID         string   `json:"modId"`
+	Source        string   `json:"source"`
+	DirectoryName string   `json:"directoryName"`
+	Name          string   `json:"name,omitempty"`
+	PreviewURL    string   `json:"previewUrl,omitempty"`
+	Enabled       bool     `json:"enabled"`
+	Operation     string   `json:"operation"`
+	Missing       bool     `json:"missing,omitempty"`
 }
 
 type ConfigurationFilePreview struct {
@@ -401,7 +403,7 @@ type ConfigApplyResult struct {
 	Warnings           []string          `json:"warnings"`
 	ProtectionBackupID string            `json:"protectionBackupId"`
 	WorldIDs           []string          `json:"worldIds,omitempty"`
-	PublishedTargets   int               `json:"publishedTargets,omitempty"`
+	PublishedTargets   int               `json:"publishedTargets"`
 }
 
 type InstallationScope struct {

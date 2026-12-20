@@ -165,7 +165,9 @@ func observeInstallationFiles(ctx context.Context, installation TrustedInstallat
 				}
 			}
 		}
-		if item, exists := workshopItems[workshopID]; exists && !manual {
+		if !manual && WorkshopFilesRestored(installation.WorkshopContentPath, workshopID) {
+			state.MetadataReason = "workshop_version_restored"
+		} else if item, exists := workshopItems[workshopID]; exists && !manual {
 			state.SteamManifestID = item.manifestID
 			state.SteamUpdatedAt = item.updatedAt
 			state.InstalledSize = item.size

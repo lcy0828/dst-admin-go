@@ -7600,6 +7600,177 @@ paths:
         "200": { description: Configuration written directly to the selected Runtime worlds, content: { application/json: { schema: { $ref: "#/components/schemas/ModConfigurationApplyEnvelope" } } } }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /rooms/{roomId}/mod-history:
+    parameters: [{ $ref: "#/components/parameters/RoomID" }]
+    get:
+      tags: [Mods]
+      operationId: listRoomModHistory
+      summary: List room configuration history and reusable mod presets
+      x-dst-access: { profile: panel-manage, panelWide: true, category: mods, access: read }
+      x-dst-intent:
+        purpose: "查看房间模组变更记录和可复用方案。记录保存修改前的配置，写入成功不代表已开服。"
+        actions: ["查看模组修改历史"]
+        queries: ["最近改了哪些模组配置"]
+        terms: [模组历史, 配置记录, 模组方案]
+      responses:
+        "200": { description: List room configuration history and reusable mod presets, content: { application/json: { schema: { $ref: "#/components/schemas/ModHistoryEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /rooms/{roomId}/mod-presets:
+    parameters: [{ $ref: "#/components/parameters/RoomID" }]
+    post:
+      tags: [Mods]
+      operationId: saveRoomModPreset
+      summary: Save the current mod configurations of all worlds as a reusable preset
+      x-dst-access: { profile: panel-manage, panelWide: true, category: mods, access: write }
+      x-dst-intent:
+        purpose: "将本房间各世界当前磁盘上的模组配置保存为可跨房间使用的方案，不包含模组程序或玩家存档。"
+        actions: ["保存模组方案"]
+        queries: ["把这套模组配置保存下来给另一个服用"]
+        terms: [配置模板, 保存方案]
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ModPresetInput" } } } }
+      responses:
+        "200": { description: Save the current mod configurations of all worlds as a reusable preset, content: { application/json: { schema: { $ref: "#/components/schemas/ModHistoryEntryEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /mod-presets/{entryId}:
+    parameters: [{ $ref: "#/components/parameters/ModHistoryEntryID" }]
+    delete:
+      tags: [Mods]
+      operationId: deleteModPreset
+      summary: Delete one saved mod preset without changing any world
+      x-dst-access: { profile: panel-manage, panelWide: true, category: mods, access: write }
+      x-dst-intent:
+        purpose: "删除指定的共享模组方案，已应用的房间不会改变。"
+        actions: ["删除模组方案"]
+        queries: ["删除不用的模组模板"]
+        terms: [删除方案, 模组模板]
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200": { description: Delete one saved mod preset without changing any world, content: { application/json: { schema: { $ref: "#/components/schemas/ModHistoryEntryEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /rooms/{roomId}/mod-history/{entryId}/preview:
+    parameters: [{ $ref: "#/components/parameters/RoomID" }, { $ref: "#/components/parameters/ModHistoryEntryID" }]
+    post:
+      tags: [Mods]
+      operationId: previewRoomModRestore
+      summary: Compare one previous configuration or preset to selected worlds
+      x-dst-access: { profile: panel-manage, panelWide: true, category: mods, access: read }
+      x-dst-tool: { readOnly: true }
+      x-dst-intent:
+        purpose: "预览恢复旧配置或套用模组方案的差异与文件缺失情况。按目标世界到来源世界传入映射，保留返回的版本供确认。"
+        actions: ["比较历史模组配置"]
+        queries: ["回退这套配置会影响哪些模组"]
+        terms: [配置差异, 回退预览, 方案预览]
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ModRestorePreviewInput" } } } }
+      responses:
+        "200": { description: Compare one previous configuration or preset to selected worlds, content: { application/json: { schema: { $ref: "#/components/schemas/ModRestorePreviewEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /rooms/{roomId}/mod-history/{entryId}/actions/apply:
+    parameters: [{ $ref: "#/components/parameters/RoomID" }, { $ref: "#/components/parameters/ModHistoryEntryID" }]
+    post:
+      tags: [Mods]
+      operationId: applyRoomModRestore
+      summary: Restore selected world mod configurations with revision checks
+      x-dst-access: { profile: panel-manage, panelWide: true, category: mods, access: write }
+      x-dst-intent:
+        purpose: "根据预览的版本和世界对应关系恢复旧配置或套用方案。默认只改配置。仅在另行确认共享房间影响并传入文件预览编号时恢复模组文件。不会还原玩家存档、下载或重启。"
+        actions: ["恢复模组配置"]
+        queries: ["把模组设置恢复到上一次"]
+        terms: [回退模组配置, 应用方案, 还原配置]
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ModRestoreInput" } } } }
+      responses:
+        "200": { description: Restore selected world mod configurations with revision checks, content: { application/json: { schema: { $ref: "#/components/schemas/ModConfigurationApplyEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /runtime-targets/{targetId}/installations/{installationId}/mods/{modId}/versions:
+    parameters:
+      - name: targetId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^(local|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,127})$' }
+      - name: installationId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      - $ref: "#/components/parameters/ModReference"
+    get:
+      tags: [Mods]
+      operationId: listInstallationModVersions
+      summary: Read current and retained files for a mod on one installation
+      x-dst-access: { profile: panel-manage, panelWide: true, category: mods, access: read }
+      x-dst-intent:
+        purpose: "查看指定机器上的模组文件和可回退版本，文件版本不代表已成功开服。"
+        actions: ["查看模组旧版本"]
+        queries: ["这个模组有哪些可以回退的文件版本"]
+        terms: [模组文件历史, 模组版本]
+      responses:
+        "200": { description: Read current and retained files for a mod on one installation, content: { application/json: { schema: { $ref: "#/components/schemas/InstallationModVersionsEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /runtime-targets/{targetId}/installations/{installationId}/mods/{modId}/actions/upload:
+    parameters:
+      - name: targetId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^(local|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,127})$' }
+      - name: installationId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      - $ref: "#/components/parameters/ModReference"
+    post:
+      tags: [Mods]
+      operationId: uploadInstallationMod
+      summary: Install or replace a trusted local mod ZIP on one installation
+      x-dst-access: { profile: panel-manage, panelWide: true, category: mods, access: write }
+      x-dst-panel-only: true
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { multipart/form-data: { schema: { $ref: "#/components/schemas/LocalModUpload" } } } }
+      responses:
+        "200": { description: Install or replace a trusted local mod ZIP on one installation, content: { application/json: { schema: { $ref: "#/components/schemas/InstallationModVersionsEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /runtime-targets/{targetId}/installations/{installationId}/mods/{modId}/actions/restore-version:
+    parameters:
+      - name: targetId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^(local|agent:[A-Za-z0-9][A-Za-z0-9._-]{0,127})$' }
+      - name: installationId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      - $ref: "#/components/parameters/ModReference"
+    post:
+      tags: [Mods]
+      operationId: restoreInstallationModVersion
+      summary: Restore one retained mod file version on a shared installation
+      x-dst-access: { profile: panel-manage, panelWide: true, category: mods, access: write }
+      x-dst-intent:
+        purpose: "将这台机器指定安装中的模组文件恢复为保留版本。会影响共用该安装的房间，需先核对当前文件和目标版本。"
+        actions: ["回退模组文件"]
+        queries: ["把这台机器上的模组程序换回之前的版本"]
+        terms: [模组文件回退, 旧版模组]
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ModVersionRestoreInput" } } } }
+      responses:
+        "200": { description: Restore one retained mod file version on a shared installation, content: { application/json: { schema: { $ref: "#/components/schemas/InstallationModVersionsEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
   /rooms/{roomId}/mod-publications/preview:
     parameters: [{ $ref: "#/components/parameters/RoomID" }]
     post:
@@ -11129,6 +11300,11 @@ components:
       schema:
         type: string
         pattern: '^[0-9]{1,20}$'
+    ModHistoryEntryID:
+      name: entryId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     ModPublicationID:
       name: publicationId
       in: path
@@ -13834,7 +14010,7 @@ components:
         confirmation: { type: string }
         tokenPolicy: { type: string, enum: [source, preserve, provided, none] }
         clusterToken: { type: string, maxLength: 4096 }
-        networkPolicy: { type: string, enum: [source, preserve, auto] }
+        networkPolicy: { type: string, enum: [source, preserve, auto, isolated], description: "isolated creates an offline LAN-only ModTest_<importId without hyphens> backup copy with automatic ports. Requires new-room-only import, a room name, mode=new, tokenPolicy=none, allowMissingToken=true, allowPartial=false and modPolicy=preserve." }
         modPolicy: { type: string, enum: [preserve, require_downloaded, install_missing] }
         allowPartial: { type: boolean }
         allowMissingToken: { type: boolean }
@@ -16902,11 +17078,173 @@ components:
         data: { $ref: "#/components/schemas/ModConfigurationFile" }
         error: { type: "null" }
         meta: { $ref: "#/components/schemas/Meta" }
+    ModHistory:
+      type: object
+      required: [items, presets]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ModHistoryEntry" } }
+        presets: { type: array, items: { $ref: "#/components/schemas/ModHistoryEntry" } }
+    ModHistoryEntry:
+      type: object
+      required: [id, roomId, roomName, name, kind, action, status, createdAt, worlds]
+      properties:
+        id: { type: string, format: uuid }
+        roomId: { type: string }
+        roomName: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [history, preset, verified] }
+        retained: { type: array, items: { $ref: "#/components/schemas/RetainedMod" } }
+        action: { type: string, enum: [add, enable, remove, configure, restore, apply, save, restart] }
+        status: { type: string, enum: [saved, applied, uncertain], description: An applied change confirms the configuration write only. The stored contents predate it. }
+        createdAt: { type: string, format: date-time }
+        worlds:
+          type: array
+          items:
+            type: object
+            required: [worldId, worldName, directoryName, modCount, enabledCount, changes]
+            properties:
+              worldId: { type: string }
+              worldName: { type: string }
+              directoryName: { type: string }
+              modCount: { type: integer }
+              enabledCount: { type: integer }
+              changesTruncated: { type: boolean }
+              changes: { type: array, items: { $ref: "#/components/schemas/ModConfigurationFileChange" } }
+    ModPresetInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 40 }
+    ModWorldMapping:
+      type: object
+      minProperties: 1
+      maxProperties: 64
+      description: Map each target world ID to its source world ID. History requires the original room and world. Presets can be applied to other rooms.
+      additionalProperties: { type: string, minLength: 1 }
+    ModRestorePreviewInput:
+      type: object
+      additionalProperties: false
+      required: [worldMapping]
+      properties:
+        worldMapping: { $ref: "#/components/schemas/ModWorldMapping" }
+    ModRestoreInput:
+      type: object
+      additionalProperties: false
+      required: [worldMapping, expectedRevisions, expectedTopologyRevision]
+      properties:
+        worldMapping: { $ref: "#/components/schemas/ModWorldMapping" }
+        expectedRevisions: { type: object, minProperties: 1, maxProperties: 64, additionalProperties: { type: string, minLength: 1 } }
+        filePlanRevision: { type: string, minLength: 64, maxLength: 64, description: Optional. Only after confirming all affected rooms. Omit for configuration-only restore. }
+        expectedTopologyRevision: { type: string, minLength: 1 }
+    RetainedMod:
+      type: object
+      required: [targetId, installationId, modId, version, revision, worldIds]
+      properties:
+        targetId: { type: string }
+        installationId: { type: string }
+        modId: { type: string }
+        version: { type: string }
+        revision: { type: string, description: Empty when retention failed or the runtime could not verify the file }
+        worldIds: { type: array, items: { type: string } }
+    ModRestorePreview:
+      type: object
+      required: [revisions, topologyRevision, worlds]
+      properties:
+        revisions: { type: object, additionalProperties: { type: string } }
+        topologyRevision: { type: string }
+        filePlanRevision: { type: string, description: Only available when all selected previous files can be restored and some differ }
+        files:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/RetainedMod"
+              - type: object
+                required: [currentRevision, state, affectedRoomIds]
+                properties:
+                  currentRevision: { type: string }
+                  state: { type: string, enum: [current, available, missing, unknown] }
+                  affectedRoomIds: { type: array, items: { type: string } }
+        worlds:
+          type: array
+          items:
+            type: object
+            required: [worldId, worldName, sourceWorldId, changed, changes, missingModIds, unverified]
+            properties:
+              worldId: { type: string }
+              worldName: { type: string }
+              sourceWorldId: { type: string }
+              changed: { type: boolean }
+              changes: { type: array, items: { $ref: "#/components/schemas/ModConfigurationFileChange" } }
+              missingModIds: { type: array, items: { type: string } }
+              unverified: { type: boolean, description: File checks were incomplete. Do not report all files ready. }
+    InstallationModVersions:
+      type: object
+      required: [modId, currentRevision, versions]
+      properties:
+        modId: { type: string }
+        currentRevision: { type: string, description: File revision or missing if not installed }
+        confirmedRevision: { type: string, description: Last retained version confirmed during a room mod update restart }
+        currentVersion: { type: string }
+        message: { type: string }
+        versions:
+          type: array
+          items:
+            type: object
+            required: [revision, createdAt, sizeBytes]
+            properties:
+              revision: { type: string }
+              version: { type: string }
+              createdAt: { type: string, format: date-time }
+              sizeBytes: { type: integer }
+    LocalModUpload:
+      type: object
+      additionalProperties: false
+      required: [file, expectedRevision]
+      properties:
+        file: { type: string, format: binary, description: Trusted local mod ZIP up to 64 MiB }
+        expectedRevision: { type: string, minLength: 1, description: Use missing for a new local directory }
+    ModVersionRestoreInput:
+      type: object
+      additionalProperties: false
+      required: [revision, expectedRevision]
+      properties:
+        revision: { type: string, minLength: 1 }
+        expectedRevision: { type: string, minLength: 1 }
+    ModHistoryEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/ModHistory" }
+        error: { type: "null" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    ModHistoryEntryEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/ModHistoryEntry" }
+        error: { type: "null" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    ModRestorePreviewEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/ModRestorePreview" }
+        error: { type: "null" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    InstallationModVersionsEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/InstallationModVersions" }
+        error: { type: "null" }
+        meta: { $ref: "#/components/schemas/Meta" }
     ModConfigurationFilePreviewInput:
       type: object
       additionalProperties: false
       required: [content]
       properties:
+        enabledOverrides: { type: object, minProperties: 1, maxProperties: 512, additionalProperties: { type: boolean }, description: Single-world preview only. Set enabled flags by existing canonical Mod ID using expectedRevision. Inspect the returned normalizedContent before applying. }
         content: { type: string, maxLength: 4194304, description: At most 4 MiB UTF-8 of literal modoverrides.lua source }
         worldIds: { type: array, uniqueItems: true, items: { type: string }, description: Defaults to the world in the path }
         expectedRevision: { type: string }
@@ -16930,6 +17268,7 @@ components:
       additionalProperties: false
       required: [modId, source, directoryName, enabled, operation]
       properties:
+        changedKeys: { type: array, maxItems: 20, items: { type: string }, description: Changed configuration keys without their values }
         modId: { type: string }
         source: { type: string }
         directoryName: { type: string }
@@ -17001,6 +17340,7 @@ components:
         warnings: { type: array, items: { type: string } }
         protectionBackupId: { type: string }
         worldIds: { type: array, items: { type: string } }
+        restoredFiles: { type: integer, minimum: 0, description: Number of restored shared mod directories }
         publishedTargets: { type: integer, minimum: 0 }
     ModConfigurationApplyEnvelope:
       type: object
@@ -17327,6 +17667,7 @@ components:
         worldId: { type: string }
         worldDirectory: { type: string }
         mods: { type: array, items: { $ref: "#/components/schemas/ModPublicationArtifact" } }
+        originalSha256: { type: string, description: When a publication changes this file the original digest binds retries to the reviewed source }
         modOverrides: { type: string, format: byte, description: Base64-encoded exact modoverrides.lua content }
     ModPublicationTargetPlan:
       type: object

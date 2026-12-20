@@ -150,6 +150,7 @@ type ContentArtifact struct {
 }
 
 type ManagedWorld struct {
+	OriginalSHA256 string           `json:"originalSha256,omitempty"`
 	RoomID         string           `json:"roomId"`
 	RoomDirectory  string           `json:"roomDirectory"`
 	WorldID        string           `json:"worldId"`
@@ -184,6 +185,7 @@ type RuntimeObservation struct {
 }
 
 type WorldPlan struct {
+	OriginalSHA256 string            `json:"originalSha256,omitempty"`
 	RoomID         string            `json:"roomId"`
 	RoomDirectory  string            `json:"roomDirectory"`
 	WorldID        string            `json:"worldId"`

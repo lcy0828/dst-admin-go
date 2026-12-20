@@ -37,13 +37,18 @@ func AITokenScope(store *aicontrol.Store, catalog *apicontract.Catalog, jobServi
 			p = delegated
 		}
 		c.Set(aiScopeKey, p)
-		if !p.Restricted() {
-			c.Next()
-			return
-		}
 		deny := func() {
 			Failure(c, 403, "AI_SCOPE_DENIED", "此密钥不允许访问该功能或房间", nil)
 			c.Abort()
+		}
+		op := routes[c.Request.Method+" "+c.FullPath()]
+		if op != nil && op.PanelOnly {
+			deny()
+			return
+		}
+		if !p.Restricted() {
+			c.Next()
+			return
 		}
 		// Resource records enforce owner and re-enter this same router for their
 		// original operation. No anonymous or cross-owner resource authorization.
@@ -51,7 +56,6 @@ func AITokenScope(store *aicontrol.Store, catalog *apicontract.Catalog, jobServi
 			c.Next()
 			return
 		}
-		op := routes[c.Request.Method+" "+c.FullPath()]
 		if op == nil {
 			deny()
 			return

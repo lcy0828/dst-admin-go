@@ -9,12 +9,12 @@ import (
 	"io"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"dont/internal/modpublication"
 	"dont/internal/mods"
 	"dont/internal/operationprogress"
+	"dont/internal/roomops"
 	"dont/shared"
 
 	"github.com/google/uuid"
@@ -33,16 +33,13 @@ type InstallationUpdater struct {
 	content modpublication.ContentSource
 	runtime *Runtime
 	leases  modpublication.Lease
-
-	mu    sync.Mutex
-	locks map[string]chan struct{}
 }
 
 func NewInstallationUpdater(catalog installationContentCatalog, content modpublication.ContentSource, runtime *Runtime, leases modpublication.Lease) (*InstallationUpdater, error) {
 	if catalog == nil || content == nil || runtime == nil || leases == nil {
 		return nil, ErrInvalidRequest
 	}
-	return &InstallationUpdater{catalog: catalog, content: content, runtime: runtime, leases: leases, locks: make(map[string]chan struct{})}, nil
+	return &InstallationUpdater{catalog: catalog, content: content, runtime: runtime, leases: leases}, nil
 }
 
 func (u *InstallationUpdater) UpdateInstallationMods(ctx context.Context, targetID, installationID string, modIDs []string, output io.Writer) (mods.ActionResult, error) {
@@ -64,7 +61,7 @@ func (u *InstallationUpdater) applyInstallationMods(ctx context.Context, targetI
 	if output == nil {
 		output = io.Discard
 	}
-	release, err := u.lockInstallation(ctx, targetID, installationID)
+	ctx, release, err := roomops.Acquire(ctx, installationResource(targetID, installationID))
 	if err != nil {
 		return mods.ActionResult{}, err
 	}
@@ -134,7 +131,7 @@ func (u *InstallationUpdater) fetchLatestArtifacts(ctx context.Context, targetID
 	if output == nil {
 		output = io.Discard
 	}
-	release, err := u.lockInstallation(ctx, targetID, installationID)
+	ctx, release, err := roomops.Acquire(ctx, installationResource(targetID, installationID))
 	if err != nil {
 		return nil, modpublication.TargetPlan{}, modpublication.RuntimeOperation{}, err
 	}
@@ -244,27 +241,6 @@ func installationCatalogProgress(update operationprogress.Update) int {
 		return 100
 	default:
 		return percent
-	}
-}
-
-func (u *InstallationUpdater) lockInstallation(ctx context.Context, targetID, installationID string) (func(), error) {
-	key := targetID + "\x00" + installationID
-	u.mu.Lock()
-	lock := u.locks[key]
-	if lock == nil {
-		lock = make(chan struct{}, 1)
-		u.locks[key] = lock
-	}
-	u.mu.Unlock()
-	select {
-	case lock <- struct{}{}:
-		if err := ctx.Err(); err != nil {
-			<-lock
-			return nil, err
-		}
-		return func() { <-lock }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
 	}
 }
 

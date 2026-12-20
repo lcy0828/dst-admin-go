@@ -164,6 +164,7 @@ const (
 	NetworkSource   NetworkPolicy = "source"
 	NetworkPreserve NetworkPolicy = "preserve"
 	NetworkAuto     NetworkPolicy = "auto"
+	NetworkIsolated NetworkPolicy = "isolated"
 )
 
 type ModPolicy string

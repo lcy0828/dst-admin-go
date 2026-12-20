@@ -240,12 +240,17 @@ func (m *Manager) verifyManifest(ctx context.Context, manifest Manifest) error {
 }
 
 func scanTree(ctx context.Context, root string) ([]Entry, int64, error) {
+	return scanBoundedTree(ctx, root, maxManifestEntries, maxManifestBytes, false)
+}
+
+func scanBoundedTree(ctx context.Context, root string, maxEntries int, maxBytes int64, rejectHardLinks bool) ([]Entry, int64, error) {
 	root, err := trustedExistingDirectory(root)
 	if err != nil {
 		return nil, 0, err
 	}
 	entries := make([]Entry, 0, 64)
 	total := int64(0)
+	buffer := make([]byte, 64<<10)
 	err = filepath.WalkDir(root, func(path string, item fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -260,7 +265,7 @@ func scanTree(ctx context.Context, root string) ([]Entry, int64, error) {
 		if relative == "." {
 			return nil
 		}
-		if len(entries) >= maxManifestEntries || len(relative) > 2048 {
+		if len(entries) >= maxEntries || len(relative) > 2048 {
 			return ErrIntegrity
 		}
 		info, err := os.Lstat(path)
@@ -275,10 +280,13 @@ func scanTree(ctx context.Context, root string) ([]Entry, int64, error) {
 			entries = append(entries, Entry{Path: relative, Kind: "directory", Mode: 0o555})
 			return nil
 		}
-		if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > maxSingleFileBytes || total > maxManifestBytes-info.Size() {
+		if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > maxSingleFileBytes || total > maxBytes-info.Size() {
 			return ErrIntegrity
 		}
-		digest, err := hashFile(ctx, path)
+		if rejectHardLinks && multipleLinks(info) {
+			return ErrUnsafePath
+		}
+		digest, err := hashFileBuffer(ctx, path, buffer)
 		if err != nil {
 			return err
 		}
@@ -315,13 +323,16 @@ func manifestDigest(manifest Manifest) string {
 }
 
 func hashFile(ctx context.Context, path string) (string, error) {
+	return hashFileBuffer(ctx, path, make([]byte, 256<<10))
+}
+
+func hashFileBuffer(ctx context.Context, path string, buffer []byte) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
 	hash := sha256.New()
-	buffer := make([]byte, 256*1024)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err

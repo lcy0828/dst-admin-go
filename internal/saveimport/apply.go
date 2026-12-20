@@ -42,6 +42,9 @@ func (s *Service) Apply(ctx context.Context, id, jobID string, request ApplyRequ
 	if value.NewRoomOnly && ((request.Mode != ApplyModeNew && request.Mode != ApplyModeClone) || request.TargetRoomID != "") {
 		return ApplyResult{}, ErrInvalidRequest
 	}
+	if request.NetworkPolicy == NetworkIsolated && (!value.NewRoomOnly || request.DirectoryName != "ModTest_"+strings.ReplaceAll(value.ID, "-", "")) {
+		return ApplyResult{}, ErrInvalidRequest
+	}
 	if value.Status != StatusReady && value.Status != StatusApplied {
 		return ApplyResult{}, ErrImportNotReady
 	}
@@ -74,6 +77,15 @@ func (s *Service) Apply(ctx context.Context, id, jobID string, request ApplyRequ
 		return ApplyResult{}, err
 	}
 	defer releaseRoom()
+	if request.NetworkPolicy == NetworkIsolated {
+		// A remote placement with the same directory must not be merged
+		// into a test room even if there is no corresponding local folder.
+		if _, lookupErr := s.rooms.Room(operationRoomID); lookupErr == nil {
+			return ApplyResult{}, ErrTargetExists
+		} else if !errors.Is(lookupErr, rooms.ErrRoomNotFound) {
+			return ApplyResult{}, lookupErr
+		}
+	}
 	target, targetRoom, err := s.resolveApplyTarget(ctx, request)
 	if err != nil {
 		return ApplyResult{}, err
@@ -115,7 +127,14 @@ func (s *Service) Apply(ctx context.Context, id, jobID string, request ApplyRequ
 	if err := s.applyTokenPolicy(staging, target, request); err != nil {
 		return ApplyResult{}, err
 	}
-	portLeaseID, err := s.applyNetworkPolicy(ctx, id, operationRoomID, staging, target, request.NetworkPolicy)
+	network := request.NetworkPolicy
+	if network == NetworkIsolated {
+		if err := isolateTestRoom(staging); err != nil {
+			return ApplyResult{}, err
+		}
+		network = NetworkAuto
+	}
+	portLeaseID, err := s.applyNetworkPolicy(ctx, id, operationRoomID, staging, target, network)
 	if err != nil {
 		return ApplyResult{}, errors.Join(err, s.releaseApplyPortLease(context.Background(), portLeaseID))
 	}
@@ -156,9 +175,14 @@ func (s *Service) Apply(ctx context.Context, id, jobID string, request ApplyRequ
 			resultErr = errors.Join(resultErr, fmt.Errorf("clear failed import journal: %w", markErr))
 		}
 	}()
-	installedMods, warnings, err := s.reconcileMods(ctx, candidate, request.ModPolicy)
-	if err != nil {
-		return ApplyResult{}, err
+	// Even the preserve policy normally updates shared Workshop setup.
+	// An isolated test may only change files inside its own room.
+	installedMods, warnings := []string{}, []Diagnostic{}
+	if request.NetworkPolicy != NetworkIsolated {
+		installedMods, warnings, err = s.reconcileMods(ctx, candidate, request.ModPolicy)
+		if err != nil {
+			return ApplyResult{}, err
+		}
 	}
 	if err := verifyStagedRoom(staging, request.AllowPartial); err != nil {
 		return ApplyResult{}, err
@@ -421,6 +445,14 @@ func (s *Service) resolveApplyTarget(ctx context.Context, request ApplyRequest) 
 }
 
 func validateApplyPolicies(request ApplyRequest) error {
+	if request.NetworkPolicy == NetworkIsolated {
+		if request.Mode != ApplyModeNew || request.TargetRoomID != "" || request.Confirmation != "" ||
+			request.TokenPolicy != TokenNone || request.ClusterToken != "" || !request.AllowMissingToken ||
+			request.ModPolicy != ModsPreserve || request.AllowPartial || strings.TrimSpace(request.RoomName) == "" {
+			return ErrInvalidRequest
+		}
+		return nil
+	}
 	validToken := request.TokenPolicy == TokenSource || request.TokenPolicy == TokenPreserve || request.TokenPolicy == TokenProvided || request.TokenPolicy == TokenNone
 	validNetwork := request.NetworkPolicy == NetworkSource || request.NetworkPolicy == NetworkPreserve || request.NetworkPolicy == NetworkAuto
 	validMods := request.ModPolicy == ModsPreserve || request.ModPolicy == ModsRequireDownloaded || request.ModPolicy == ModsInstallMissing

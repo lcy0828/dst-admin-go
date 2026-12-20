@@ -392,7 +392,8 @@ func validateRuntimeOperationRequest(commandType string, request shared.RuntimeO
 		shared.RuntimeActionMigrationTargetRollback, shared.RuntimeActionMigrationTargetComplete,
 		shared.RuntimeActionMigrationSourceFinalize, shared.RuntimeActionMigrationSourceRollback, shared.RuntimeActionMigrationSourceComplete:
 		return validateMigrationOperationPayload(request, now)
-	case shared.RuntimeActionModTargetObserve, shared.RuntimeActionModCacheInspect, shared.RuntimeActionModPeerGrant, shared.RuntimeActionModFetch, shared.RuntimeActionModDownload, shared.RuntimeActionModLink, shared.RuntimeActionModUploadBegin, shared.RuntimeActionModUploadWrite, shared.RuntimeActionModUploadCommit,
+	case shared.RuntimeActionModFileVersions, shared.RuntimeActionModFileWrite, shared.RuntimeActionModFileApply, shared.RuntimeActionModFilePreserve,
+		shared.RuntimeActionModTargetObserve, shared.RuntimeActionModCacheInspect, shared.RuntimeActionModPeerGrant, shared.RuntimeActionModFetch, shared.RuntimeActionModDownload, shared.RuntimeActionModLink, shared.RuntimeActionModUploadBegin, shared.RuntimeActionModUploadWrite, shared.RuntimeActionModUploadCommit,
 		shared.RuntimeActionModReleasePlanBegin, shared.RuntimeActionModReleasePlanWrite, shared.RuntimeActionModReleasePlanCommit,
 		shared.RuntimeActionModReleasePrepare, shared.RuntimeActionModReleasePublish, shared.RuntimeActionModReleaseRollback,
 		shared.RuntimeActionModReleaseComplete, shared.RuntimeActionModReleaseState, shared.RuntimeActionModInstallationState, shared.RuntimeActionModFilesObserve, shared.RuntimeActionModFilesInventory, shared.RuntimeActionModSchemaRead, shared.RuntimeActionModOverridesRead:
@@ -965,7 +966,8 @@ func isMigrationAction(action shared.RuntimeAction) bool {
 
 func isModAction(action shared.RuntimeAction) bool {
 	switch action {
-	case shared.RuntimeActionModTargetObserve, shared.RuntimeActionModCacheInspect, shared.RuntimeActionModPeerGrant, shared.RuntimeActionModFetch, shared.RuntimeActionModDownload, shared.RuntimeActionModLink, shared.RuntimeActionModUploadBegin, shared.RuntimeActionModUploadWrite, shared.RuntimeActionModUploadCommit,
+	case shared.RuntimeActionModFileVersions, shared.RuntimeActionModFileWrite, shared.RuntimeActionModFileApply, shared.RuntimeActionModFilePreserve,
+		shared.RuntimeActionModTargetObserve, shared.RuntimeActionModCacheInspect, shared.RuntimeActionModPeerGrant, shared.RuntimeActionModFetch, shared.RuntimeActionModDownload, shared.RuntimeActionModLink, shared.RuntimeActionModUploadBegin, shared.RuntimeActionModUploadWrite, shared.RuntimeActionModUploadCommit,
 		shared.RuntimeActionModReleasePlanBegin, shared.RuntimeActionModReleasePlanWrite, shared.RuntimeActionModReleasePlanCommit,
 		shared.RuntimeActionModReleasePrepare, shared.RuntimeActionModReleasePublish, shared.RuntimeActionModReleaseRollback,
 		shared.RuntimeActionModReleaseComplete, shared.RuntimeActionModReleaseState, shared.RuntimeActionModInstallationState, shared.RuntimeActionModFilesObserve, shared.RuntimeActionModFilesInventory, shared.RuntimeActionModSchemaRead, shared.RuntimeActionModOverridesRead:
@@ -1029,6 +1031,7 @@ func runtimeActionRequiresExistingShard(action shared.RuntimeAction) bool {
 		shared.RuntimeActionBackupRead, shared.RuntimeActionBackupRelease,
 		shared.RuntimeActionRestoreBegin, shared.RuntimeActionRestoreWrite, shared.RuntimeActionRestorePrepare,
 		shared.RuntimeActionRestorePublish, shared.RuntimeActionRestoreRollback, shared.RuntimeActionRestoreComplete,
+		shared.RuntimeActionModFileVersions, shared.RuntimeActionModFileWrite, shared.RuntimeActionModFileApply, shared.RuntimeActionModFilePreserve,
 		shared.RuntimeActionModTargetObserve, shared.RuntimeActionModCacheInspect, shared.RuntimeActionModPeerGrant, shared.RuntimeActionModFetch, shared.RuntimeActionModUploadBegin, shared.RuntimeActionModUploadWrite,
 		shared.RuntimeActionModUploadCommit, shared.RuntimeActionModDownload, shared.RuntimeActionModLink, shared.RuntimeActionModReleasePlanBegin, shared.RuntimeActionModReleasePlanWrite,
 		shared.RuntimeActionModReleasePlanCommit, shared.RuntimeActionModReleasePrepare, shared.RuntimeActionModReleasePublish,

@@ -112,7 +112,7 @@ func (r *steamInstallationModDownloadRunner) Download(ctx context.Context, insta
 		r.runners[key] = runner
 	}
 	r.mu.Unlock()
-	return runner.DownloadSession(ctx, workshopIDs, false, io.Discard)
+	return runner.DownloadSession(ctx, workshopIDs, moddistribution.ValidateRestoredWorkshop(installation.WorkshopContentPath, workshopIDs), io.Discard)
 }
 
 func (r *steamInstallationModDownloadRunner) Close() error {
@@ -158,10 +158,24 @@ func (a *Agent) executeModAction(ctx context.Context, installation RuntimeInstal
 		defer release()
 	}
 	switch request.Action {
+	case shared.RuntimeActionModFileWrite, shared.RuntimeActionModFileApply, shared.RuntimeActionModFilePreserve:
+		if !request.LeaseExpiresAt.After(a.now()) {
+			return runtimeResult(request, shared.RuntimeOutcomeFailed, "模组操作已过期"), errors.New("模组操作已过期")
+		}
+		ctx, cancel := context.WithDeadline(ctx, *request.LeaseExpiresAt)
+		defer cancel()
+		*response, err = moddistribution.RunFileOperation(ctx, modFileInstallation(installation), request.Action, *request.Mod)
+		response.FileError = moddistribution.FileErrorCode(err)
 	case shared.RuntimeActionModFetch:
 		*response, err = a.fetchModCache(ctx, installation, *request.Mod)
 	case shared.RuntimeActionModDownload:
+		if warn := moddistribution.RememberWorkshopFiles(ctx, runtimeModServerPath(installation), installation.WorkshopContentPath, request.Mod.WorkshopIDs); warn != nil {
+			operationprogress.Report(ctx, operationprogress.Update{Stage: operationprogress.StageModCache, Message: warn.Error()})
+		}
 		err = a.modDownloadRunner.Download(ctx, installation, request.Mod.WorkshopIDs)
+		if err == nil {
+			moddistribution.ClearWorkshopRestore(installation.WorkshopContentPath, request.Mod.WorkshopIDs)
+		}
 		response.DownloadTimedOut = errors.Is(err, mods.ErrSteamCMDStalled) || errors.Is(err, mods.ErrSteamCMDTimeout) || errors.Is(err, context.DeadlineExceeded)
 		if err == nil {
 			err = moddistribution.LinkWorkshopMods(ctx, runtimeModServerPath(installation), installation.WorkshopContentPath, request.Mod.WorkshopIDs)
@@ -193,11 +207,24 @@ func (a *Agent) executeModAction(ctx context.Context, installation RuntimeInstal
 	return result, err
 }
 
+func modFileInstallation(i RuntimeInstallation) moddistribution.TrustedInstallation {
+	return moddistribution.TrustedInstallation{ID: i.ID, ServerPath: runtimeModServerPath(i), WorkshopContentPath: i.WorkshopContentPath}
+}
+
 func (a *Agent) observeModAction(ctx context.Context, installation RuntimeInstallation, request shared.RuntimeOperationRequest) (shared.RuntimeOperationResult, error) {
 	ctx = modmetadata.WithLanguage(ctx, request.Mod.Language)
 	result := runtimeResult(request, shared.RuntimeOutcomeObserved, "Mod Runtime 状态已读取")
 	response := &shared.RuntimeModResult{}
 	result.Mod = response
+	if request.Action == shared.RuntimeActionModFileVersions {
+		value, err := moddistribution.RunFileOperation(ctx, modFileInstallation(installation), request.Action, *request.Mod)
+		value.FileError = moddistribution.FileErrorCode(err)
+		result.Mod = &value
+		if err != nil {
+			result.Outcome, result.Message = shared.RuntimeOutcomeFailed, err.Error()
+		}
+		return result, err
+	}
 	if request.Action == shared.RuntimeActionModSchemaRead {
 		modID := request.Mod.WorkshopID
 		if request.Mod.ModID != "" {
@@ -324,6 +351,16 @@ func validateModOperationPayload(request shared.RuntimeOperationRequest) error {
 	mod := request.Mod
 	if mod == nil || request.Console != nil || request.Logs != nil || request.Artifacts != nil || request.Observation != nil || request.Migration != nil || request.Backup != nil || request.GameVersion != nil {
 		return errors.New("Mod Runtime 请求负载无效")
+	}
+	switch request.Action {
+	case shared.RuntimeActionModFileVersions, shared.RuntimeActionModFileWrite, shared.RuntimeActionModFileApply, shared.RuntimeActionModFilePreserve:
+		if !moddistribution.ValidFileOperation(request.Action, *mod) {
+			return errors.New("模组文件版本请求无效")
+		}
+		return nil
+	}
+	if len(mod.ProtectedRevisions) != 0 {
+		return errors.New("模组版本留存参数不能用于当前动作")
 	}
 	validUpload := operationIdentity.MatchString(mod.UploadID)
 	validOperation := modReleaseID.MatchString(mod.OperationID)

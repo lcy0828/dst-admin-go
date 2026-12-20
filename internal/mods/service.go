@@ -400,7 +400,7 @@ func (s *Service) buildModList(ctx context.Context, aggregates map[string]*modAg
 		state.Source, state.DirectoryName = ref.Source, ref.DirectoryName
 		normalizeSteamModCollections(&state.SteamMod)
 		state.LatestVersion = state.Version
-		if manifestItem, ok := manifest[id]; ok {
+		if manifestItem, ok := manifest[id]; ok && !moddistribution.WorkshopFilesRestored(s.config.WorkshopContentRoot, id) {
 			state.WorkshopManifest = true
 			if !manifestItem.UpdatedAt.IsZero() {
 				updated := manifestItem.UpdatedAt
@@ -547,6 +547,12 @@ func (s *Service) DownloadLibraryMods(ctx context.Context, modIDs []string, outp
 	return s.downloadLibraryMods(ctx, ids, output, "更新")
 }
 
+func (s *Service) rememberWorkshopFiles(ctx context.Context, ids []string, output io.Writer) {
+	if warn := moddistribution.RememberWorkshopFiles(ctx, s.config.ServerRoot, s.config.WorkshopContentRoot, ids); warn != nil && output != nil {
+		_, _ = fmt.Fprintln(output, warn)
+	}
+}
+
 func (s *Service) downloadLibraryMods(ctx context.Context, ids []string, output io.Writer, action string) (ActionResult, error) {
 	ctx, release, err := roomops.Acquire(ctx, "workshop:"+s.config.WorkshopContentRoot)
 	if err != nil {
@@ -554,14 +560,17 @@ func (s *Service) downloadLibraryMods(ctx context.Context, ids []string, output 
 	}
 	defer release()
 	operationprogress.Report(ctx, operationprogress.Update{Stage: operationprogress.StageModCache, Percent: 1, Message: "正在通过 SteamCMD 直接" + action + "模组文件"})
+	s.rememberWorkshopFiles(ctx, ids, output)
+	validate := moddistribution.ValidateRestoredWorkshop(s.config.WorkshopContentRoot, ids)
 	if sessionRunner, ok := s.runner.(SessionDownloadRunner); ok {
-		err = sessionRunner.DownloadSession(ctx, ids, false, output)
+		err = sessionRunner.DownloadSession(ctx, ids, validate, output)
 	} else {
-		err = s.runner.Download(ctx, ids, false, output)
+		err = s.runner.Download(ctx, ids, validate, output)
 	}
 	if err != nil {
 		return ActionResult{}, err
 	}
+	moddistribution.ClearWorkshopRestore(s.config.WorkshopContentRoot, ids)
 	if err := s.LinkLibraryMods(ctx, ids); err != nil {
 		return ActionResult{}, err
 	}
@@ -760,6 +769,11 @@ func (s *Service) Uninstall(ctx context.Context, jobID, roomID, modID string, re
 		return ActionResult{}, err
 	}
 	defer release()
+	ctx, releaseFiles, err := roomops.Acquire(ctx, "workshop:"+s.config.WorkshopContentRoot)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	defer releaseFiles()
 	s.libraryMu.Lock()
 	defer s.libraryMu.Unlock()
 	room, roomPath, err := s.resolveRoom(roomID)
@@ -835,6 +849,11 @@ func (s *Service) Repair(ctx context.Context, roomID, modID string, request ModA
 		return ActionResult{}, err
 	}
 	defer release()
+	ctx, releaseFiles, err := roomops.Acquire(ctx, "workshop:"+s.config.WorkshopContentRoot)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	defer releaseFiles()
 	s.libraryMu.Lock()
 	defer s.libraryMu.Unlock()
 	room, _, err := s.resolveRoom(roomID)
@@ -858,6 +877,7 @@ func (s *Service) Repair(ctx context.Context, roomID, modID string, request ModA
 		return ActionResult{}, errors.Join(err, restoreDirectories(staged))
 	}
 	staged = append(staged, ugcStaged...)
+	s.rememberWorkshopFiles(ctx, []string{modID}, output)
 	downloadErr := s.runner.Download(ctx, []string{modID}, true, output)
 	if downloadErr == nil {
 		downloadErr = s.verifyDownloads([]string{modID})
@@ -865,6 +885,7 @@ func (s *Service) Repair(ctx context.Context, roomID, modID string, request ModA
 	if downloadErr != nil {
 		return ActionResult{}, errors.Join(downloadErr, restoreDirectories(staged))
 	}
+	moddistribution.ClearWorkshopRestore(s.config.WorkshopContentRoot, []string{modID})
 	if err := discardDirectories(staged); err != nil {
 		return ActionResult{}, fmt.Errorf("remove staged Mod cache: %w", err)
 	}

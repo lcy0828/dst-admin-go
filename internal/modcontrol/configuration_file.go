@@ -46,7 +46,11 @@ func (s *Service) PreviewConfigurationFile(ctx context.Context, roomID, worldID 
 		return mods.ConfigurationFilePreview{}, err
 	}
 
-	normalizedBytes, afterSnap, notices, err := mods.NormalizeAndInspectModOverrides(request.Content, request.Format)
+	if len(request.EnabledOverrides) != 0 && (len(selectedIDs) != 1 || selectedIDs[0] != worldID ||
+		strings.TrimSpace(request.ExpectedRevision) == "" || len(request.ExpectedRevisions) != 0) {
+		return mods.ConfigurationFilePreview{}, ErrInvalidRequest
+	}
+	normalizedBytes, afterSnap, notices, err := mods.PreviewModOverrides(request.Content, request.Format, request.EnabledOverrides)
 	if err != nil {
 		return mods.ConfigurationFilePreview{}, err
 	}
@@ -80,6 +84,9 @@ func (s *Service) PreviewConfigurationFile(ctx context.Context, roomID, worldID 
 		return mods.ConfigurationFilePreview{}, err
 	}
 
+	if len(request.EnabledOverrides) != 0 && string(contents[worldID]) != request.Content {
+		return mods.ConfigurationFilePreview{}, &mods.RevisionConflictError{CurrentRevision: worldRevisions[worldID]}
+	}
 	changes := mods.DiffModOverridesAcrossWorlds(beforeByWorld, selectedIDs, afterSnap)
 
 	// Inspect Runtime mod file readiness across selected worlds' placements

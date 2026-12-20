@@ -10,6 +10,7 @@ import (
 // ExecutionPolicy is enforced by the API gateway. Unlike x-dst-tool hints,
 // these fields are server-owned authorization and execution requirements.
 type ExecutionPolicy struct {
+	PanelWide    bool   `yaml:"panelWide" json:"panelWide,omitempty"`
 	Profile      string `yaml:"profile" json:"profile"`
 	Access       string `yaml:"access" json:"access"`
 	Confirmation string `yaml:"confirmation" json:"confirmation"`
@@ -18,7 +19,7 @@ type ExecutionPolicy struct {
 }
 
 func (p ExecutionPolicy) validate() error {
-	if p.Profile != "" && !slices.Contains([]string{"game-read", "game-manage", "panel-manage"}, p.Profile) ||
+	if p.PanelWide && p.Profile != "panel-manage" || p.Profile != "" && !slices.Contains([]string{"game-read", "game-manage", "panel-manage"}, p.Profile) ||
 		p.Access != "" && !slices.Contains([]string{"read", "write"}, p.Access) ||
 		p.Confirmation != "" && !slices.Contains([]string{"none", "confirm", "destructive"}, p.Confirmation) ||
 		p.Executor != "" && !slices.Contains([]string{"workbench", "script"}, p.Executor) {

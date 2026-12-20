@@ -1119,6 +1119,9 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		return nil, err
 	}
 	modControlService.ConfigureConfigurationModes(modConfigurationModes)
+	if err := modControlService.ConfigureHistory(models.DB(), tablePrefix); err != nil {
+		return nil, fmt.Errorf("initialize mod configuration history: %w", err)
+	}
 	if err := modControlService.ConfigureConvergence(modPublicationRuntime); err != nil {
 		return nil, err
 	}
@@ -1209,7 +1212,9 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	if err := modUpdateStore.Migrate(); err != nil {
 		return nil, err
 	}
-	modUpdateService, err := modupdates.NewService(modUpdateStore, roomService, modControlService, modControlService, modupdates.NewWorldRestarter(roomService, shardOperations), playerService, jobService)
+	modRestarter := modupdates.NewWorldRestarter(roomService, shardOperations)
+	modRestarter.ConfigureHistory(modControlService)
+	modUpdateService, err := modupdates.NewService(modUpdateStore, roomService, modControlService, modControlService, modRestarter, playerService, jobService)
 	if err != nil {
 		return nil, fmt.Errorf("initialize Mod update service: %w", err)
 	}
