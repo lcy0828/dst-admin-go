@@ -57,6 +57,7 @@ type Service struct {
 }
 
 type RoomManager interface {
+	PrepareNewRoom(string) error
 	List() ([]rooms.Room, error)
 	Room(string) (rooms.Room, error)
 	Worlds(string) ([]rooms.World, error)

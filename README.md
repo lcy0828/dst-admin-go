@@ -195,7 +195,7 @@ docker compose up -d
 
 - **AI 控制与排查**：[页面助手与 MCP 接入](docs/ai-assistant.md)
 
-- **开服与维护**：[游戏服务端安装](docs/game-installation-management.md) · [LuaJIT2 安装](docs/luajit-installation.md) · [工坊网络设置](docs/workshop-network.md) · [游戏与模组分析](docs/mod-diagnostics.md) · [升级与回滚](docs/deployment-and-rollback.md) · [游戏工作台](docs/game-workbench.md) · [玩家活动与采集设置](docs/player-activity.md) · [邮箱与 Webhook 通知](docs/notifications.md)
+- **开服与维护**：[开服检查与邀请朋友](docs/room-readiness.md) · [游戏服务端安装](docs/game-installation-management.md) · [LuaJIT2 安装](docs/luajit-installation.md) · [工坊网络设置](docs/workshop-network.md) · [游戏与模组分析](docs/mod-diagnostics.md) · [升级与回滚](docs/deployment-and-rollback.md) · [游戏工作台](docs/game-workbench.md) · [玩家活动与采集设置](docs/player-activity.md) · [邮箱与 Webhook 通知](docs/notifications.md)
 - **模组管理** · [恢复配置与复用方案](docs/mod-management.md#恢复配置和共享模组方案) · [上传模组和回退文件](docs/mod-file-versions.md) · [在副本中排查冲突](docs/mod-diagnostics.md)
 - **参与开发**：[开发指南](docs/development.md) · [前端源码](https://github.com/lcy0828/dst-admin-vue) · [问题反馈](https://github.com/lcy0828/dst-admin-go/issues)
 

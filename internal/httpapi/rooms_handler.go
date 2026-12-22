@@ -197,7 +197,15 @@ func (h *RoomHandler) deleteRoom(c *gin.Context) {
 	for _, world := range worlds {
 		worldIDs = append(worldIDs, world.ID)
 	}
-	location, err := h.recovery.MoveRoomToRecovery(c.Request.Context(), roomID, worldIDs)
+	// Cover both the remote move and its local catalog cleanup. A share
+	// must not be issued between removing the link and forgetting the room.
+	ctx, release, err := roomops.TryAcquire(c.Request.Context(), roomID)
+	if err != nil {
+		roomFailure(c, err)
+		return
+	}
+	defer release()
+	location, err := h.recovery.MoveRoomToRecovery(ctx, roomID, worldIDs)
 	if err != nil {
 		roomFailure(c, err)
 		return

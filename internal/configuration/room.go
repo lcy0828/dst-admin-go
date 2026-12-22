@@ -76,6 +76,46 @@ type roomDocument struct {
 	sync                      SyncState
 }
 
+// RoomInvitation reads only the primary world's current settings. Do not
+// persist observations, fall back to an inventory default, or expand INI
+// references in a public name (a reference can point at a secret key).
+func (s *Service) RoomInvitation(ctx context.Context, roomID, masterID string) (name string, capacity int, protected bool, err error) {
+	if masterID == "" {
+		return "", 0, false, rooms.ErrWorldNotFound
+	}
+	snapshot, err := s.readRuntimeConfiguration(ctx, roomID, masterID, string(PublicationShared))
+	if err != nil {
+		return "", 0, false, err
+	}
+	file, _, err := configurationSnapshotFile(snapshot.Result.Files, "cluster.ini", false)
+	if err != nil {
+		return "", 0, false, err
+	}
+	// The public name must come from a single physical line. A trailing
+	// backslash otherwise consumes the next key, including cluster_password.
+	config, err := ini.LoadSources(ini.LoadOptions{IgnoreContinuation: true}, file.data)
+	if err != nil || !config.HasSection("NETWORK") {
+		return "", 0, false, ErrInvalidConfiguration
+	}
+	network := config.Section("NETWORK")
+	name = network.Key("cluster_name").Value()
+	// Quoted multiline values still work with IgnoreContinuation. Do not
+	// publish any fields when a password line could be inside that value.
+	if strings.ContainsAny(name, "\r\n") {
+		return "", 0, false, ErrInvalidConfiguration
+	}
+	name = strings.TrimSpace(name)
+	protected = network.Key("cluster_password").Value() != ""
+	capacity = 6
+	if raw := strings.TrimSpace(config.Section("GAMEPLAY").Key("max_players").Value()); raw != "" {
+		capacity, err = strconv.Atoi(raw)
+		if err != nil || capacity < 1 {
+			capacity = 0
+		}
+	}
+	return name, capacity, protected, nil
+}
+
 func (s *Service) RoomConfig(roomID string) (RoomConfig, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

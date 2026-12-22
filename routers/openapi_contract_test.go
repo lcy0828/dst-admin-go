@@ -101,6 +101,10 @@ func (path openAPIPath) operations() map[string]*openAPIOperation {
 }
 
 func isProtectedWrite(method, path string) bool {
+	// Public room cards use a read-only POST to keep the token out of URLs.
+	if method == "POST" && path == "/public/room-share" {
+		return false
+	}
 	if method == "GET" || path == "/auth/login" || path == "/auth/setup" {
 		return false
 	}

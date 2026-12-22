@@ -527,3 +527,21 @@ func assertWorldGenerationDefaults(t *testing.T, path, taskSet, startLocation st
 		}
 	}
 }
+
+func TestCreateStopsBeforePublishingIfShareResetFails(t *testing.T) {
+	s, root := newTestService(t)
+	failure := errors.New("share cleanup failed")
+	s.store.RemoveRoomShare = func(tx *gorm.DB, id string) error {
+		if id != EncodeID("newroom") {
+			t.Fatal("wrong room")
+		}
+		return failure
+	}
+	_, err := s.Create(CreateRequest{DirectoryName: "newroom", Name: "Test room", GameMode: "survival", MaxPlayers: 6})
+	if !errors.Is(err, failure) {
+		t.Fatalf("creation not blocked: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "newroom")); !os.IsNotExist(err) {
+		t.Fatal("published a room under an old link")
+	}
+}

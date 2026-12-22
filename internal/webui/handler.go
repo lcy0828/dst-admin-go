@@ -66,7 +66,14 @@ func wrapFS(api http.Handler, assets fs.FS) (http.Handler, error) {
 			http.NotFound(response, request)
 			return
 		}
-		response.Header().Set("Cache-Control", "no-cache")
+		if cleaned == "/share" {
+			response.Header().Set("Cache-Control", "no-store")
+			response.Header().Set("Referrer-Policy", "no-referrer")
+			response.Header().Set("X-Frame-Options", "DENY")
+			response.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		} else {
+			response.Header().Set("Cache-Control", "no-cache")
+		}
 		servePath(files, response, request, "index.html")
 	}), nil
 }

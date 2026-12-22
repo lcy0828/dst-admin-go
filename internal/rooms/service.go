@@ -80,6 +80,7 @@ type Service struct {
 	lifecycleMu     sync.RWMutex
 	onManaged       []func(string)
 	onUnmanaged     []func(string)
+	onReset         []func(string)
 	onWorld         []func(string, string)
 	initializeWorld func(string, string) error
 }
@@ -165,6 +166,32 @@ func (s *Service) AddManagedRoomLifecycle(onManaged, onUnmanaged func(string)) {
 		s.onUnmanaged = append(s.onUnmanaged, onUnmanaged)
 	}
 	s.lifecycleMu.Unlock()
+}
+
+// AddRoomResetLifecycle clears transient data tied to a specific room
+// lifetime, even if a reused directory never disappeared from discovery.
+func (s *Service) AddRoomResetLifecycle(reset func(string)) {
+	if reset == nil {
+		return
+	}
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	s.onReset = append(s.onReset, reset)
+}
+
+// PrepareNewRoom must run under the room lease, before publishing a new
+// directory. Replacing the save of an existing room retains its identity.
+func (s *Service) PrepareNewRoom(roomID string) error {
+	if err := s.store.prepareNewRoom(roomID); err != nil {
+		return err
+	}
+	s.lifecycleMu.RLock()
+	reset := append([]func(string){}, s.onReset...)
+	s.lifecycleMu.RUnlock()
+	for _, f := range reset {
+		f(roomID)
+	}
+	return nil
 }
 
 func (s *Service) AddWorldLifecycle(onCreated func(string, string)) {
@@ -259,6 +286,42 @@ func (s *Service) List() ([]Room, error) {
 		return items[i].ID < items[j].ID
 	})
 	return items, nil
+}
+
+// CheckRoomPresence confirms that a shared room still exists without parsing
+// world settings or Lua on each visitor request. A remote inventory remains
+// authoritative when the target is offline or the room spans multiple hosts.
+func (s *Service) CheckRoomPresence(roomID string) error {
+	name, err := DecodeID(roomID)
+	if err != nil {
+		return err
+	}
+	if s.localDiscovery {
+		dir, err := s.catalog.existingDirectory(s.catalog.root, name, ErrRoomNotFound)
+		if err == nil {
+			info, statErr := os.Lstat(filepath.Join(dir, "cluster.ini"))
+			if statErr == nil && info.Mode().IsRegular() {
+				return nil
+			}
+			if statErr != nil && !os.IsNotExist(statErr) {
+				return statErr
+			}
+		} else if !errors.Is(err, ErrRoomNotFound) {
+			return err
+		}
+	}
+	return s.store.checkCatalogPresence(roomID, s.localDiscovery)
+}
+
+// WithRoomPresence serializes a first publication with automatic inventory
+// reconciliation. The callback must only insert the new room-scoped record.
+func (s *Service) WithRoomPresence(roomID string, insert func() error) error {
+	s.store.catalogMu.Lock()
+	defer s.store.catalogMu.Unlock()
+	if err := s.CheckRoomPresence(roomID); err != nil {
+		return err
+	}
+	return insert()
 }
 
 func (s *Service) Room(roomID string) (Room, error) {
@@ -460,7 +523,7 @@ func (s *Service) Create(request CreateRequest) (Room, error) {
 	}
 	// A newly created directory is a new room, even when an operator removed
 	// an older directory manually and reused its name.
-	if err := s.store.forgetRoomRuntimeModes(EncodeID(request.DirectoryName)); err != nil {
+	if err := s.PrepareNewRoom(EncodeID(request.DirectoryName)); err != nil {
 		return Room{}, err
 	}
 	if err := os.Rename(temporary, target); err != nil {
@@ -663,6 +726,8 @@ func (s *Service) notifyManagedRoom(roomID string, managed bool) {
 	notify := append([]func(string){}, s.onUnmanaged...)
 	if managed {
 		notify = append([]func(string){}, s.onManaged...)
+	} else {
+		notify = append(notify, s.onReset...)
 	}
 	s.lifecycleMu.RUnlock()
 	for _, callback := range notify {
@@ -773,6 +838,9 @@ func (s *Service) RestoreRoom(recoveryName string) (Room, error) {
 		return Room{}, ErrRoomExists
 	} else if !os.IsNotExist(err) {
 		return Room{}, fmt.Errorf("inspect room restore target: %w", err)
+	}
+	if err := s.PrepareNewRoom(roomID); err != nil {
+		return Room{}, err
 	}
 	if err := os.Rename(source, target); err != nil {
 		return Room{}, fmt.Errorf("restore room directory: %w", err)

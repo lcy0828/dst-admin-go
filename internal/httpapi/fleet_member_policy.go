@@ -16,6 +16,12 @@ func FleetMemberPolicy(memberEnabled bool) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		// A pre-existing link belongs only to this panel's database. Let
+		// its authenticated owner revoke it without enabling Runtime writes.
+		if c.Request.Method == http.MethodDelete && c.FullPath() == "/api/v2/rooms/:roomId/share" {
+			c.Next()
+			return
+		}
 		path := c.Request.URL.Path
 		if path == "/api/v2/auth" || strings.HasPrefix(path, "/api/v2/auth/") ||
 			path == "/api/v2/system/settings/preview" || path == "/api/v2/system/settings/actions/apply" ||

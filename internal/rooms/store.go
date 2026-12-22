@@ -16,6 +16,9 @@ type managedRoomRecord struct {
 }
 
 type Store struct {
+	// Set at startup before discovery. Remove public links in the same transaction
+	// as the room, even if a room later reuses this directory.
+	RemoveRoomShare    func(*gorm.DB, string) error
 	db                 *gorm.DB
 	table              string
 	catalogRoomsTable  string
@@ -81,9 +84,47 @@ func (s *Store) Unadopt(roomID string) error {
 		tx.Rollback()
 		return fmt.Errorf("unadopt room: %w", err)
 	}
+	if s.RemoveRoomShare != nil {
+		if err := s.RemoveRoomShare(tx, roomID); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
 	if err := forgetRoomRuntimeModes(tx, s.runtimeModesTable(), roomID); err != nil {
 		tx.Rollback()
 		return err
 	}
 	return tx.Commit().Error
+}
+
+// A directory name can be reused without an intervening deletion event.
+// The caller holds the room lease and must not publish the directory on error.
+func (s *Store) prepareNewRoom(id string) error {
+	if s.RemoveRoomShare == nil {
+		return s.forgetRoomRuntimeModes(id)
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.RemoveRoomShare(tx, id); err != nil {
+			return err
+		}
+		return forgetRoomRuntimeModes(tx, s.runtimeModesTable(), id)
+	})
+}
+
+func (s *Store) checkCatalogPresence(id string, localDiscovery bool) error {
+	var row catalogRoomRecord
+	err := s.db.Table(s.catalogRoomsTable).Select("target_ids").Where("room_id = ?", id).Take(&row).Error
+	if gorm.IsRecordNotFoundError(err) {
+		return ErrRoomNotFound
+	}
+	if err != nil || !localDiscovery {
+		return err
+	}
+	// A stale local-only inventory cannot replace a missing directory.
+	for _, target := range decodeIDs(row.TargetIDs) {
+		if target != "local" {
+			return nil
+		}
+	}
+	return ErrRoomNotFound
 }

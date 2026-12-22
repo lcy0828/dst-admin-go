@@ -246,10 +246,16 @@ func TestRuntimeCatalogRetainsSplitRoomUntilEveryKnownTargetConfirmsAbsence(t *t
 	if _, err := service.Room(roomID); err != nil {
 		t.Fatalf("room removed while one known target was unconfirmed: %v", err)
 	}
+	if err := service.CheckRoomPresence(roomID); err != nil {
+		t.Fatalf("share unavailable while a split world is offline: %v", err)
+	}
 	caves.Online, caves.Stale = true, false
 	caves.Inventory.Rooms = nil
 	if err := service.SyncRuntimeCatalog([]RuntimeCatalogSource{master, caves}); err != nil {
 		t.Fatal(err)
+	}
+	if err := service.CheckRoomPresence(roomID); err != ErrRoomNotFound {
+		t.Fatalf("share retained after all targets confirmed absence: %v", err)
 	}
 	if _, err := service.Room(roomID); err != ErrRoomNotFound {
 		t.Fatalf("room remained after every target confirmed absence: %v", err)
@@ -383,5 +389,19 @@ func assertCatalogWorldCount(t *testing.T, service *Service, roomID string, want
 	worlds, err := service.Worlds(roomID)
 	if err != nil || len(worlds) != want {
 		t.Fatalf("worlds=%#v err=%v want=%d", worlds, err, want)
+	}
+}
+
+func TestRoomPresenceOnMixedController(t *testing.T) {
+	service, _ := newTestService(t)
+	source := runtimeCatalogSource("agent:remote", true, false, "Remote", shared.ShardInventoryReport{Directory: "Master", Role: "master"})
+	if err := service.SyncRuntimeCatalog([]RuntimeCatalogSource{source}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.CheckRoomPresence(EncodeID("Remote")); err != nil {
+		t.Fatalf("missed remote-only room on mixed controller: %v", err)
+	}
+	if err := service.CheckRoomPresence(EncodeID("Missing")); err != ErrRoomNotFound {
+		t.Fatalf("accepted missing room: %v", err)
 	}
 }

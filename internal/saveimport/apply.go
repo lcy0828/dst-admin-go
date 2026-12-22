@@ -208,6 +208,11 @@ func (s *Service) Apply(ctx context.Context, id, jobID string, request ApplyRequ
 			return ApplyResult{}, fmt.Errorf("stage current room before import: %w", err)
 		}
 	}
+	if request.Mode != ApplyModeReplace {
+		if err := s.rooms.PrepareNewRoom(operationRoomID); err != nil {
+			return ApplyResult{}, fmt.Errorf("prepare imported room: %w", err)
+		}
+	}
 	if err := os.Rename(staging, target); err != nil {
 		return ApplyResult{}, fmt.Errorf("publish imported room: %w", err)
 	}

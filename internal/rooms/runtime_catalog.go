@@ -318,6 +318,11 @@ func (s *Store) ReplaceRuntimeCatalog(values []catalogRoomValue, confirmedTarget
 			}
 			continue
 		}
+		if s.RemoveRoomShare != nil {
+			if err := s.RemoveRoomShare(tx, existing.RoomID); err != nil {
+				return rollback(err)
+			}
+		}
 		if managed > 0 {
 			if err := tx.Table(s.table).Where("room_id = ?", existing.RoomID).Delete(&managedRoomRecord{}).Error; err != nil {
 				return rollback(err)

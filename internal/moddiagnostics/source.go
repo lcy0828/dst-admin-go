@@ -82,71 +82,7 @@ func (s *RuntimeSource) Collect(ctx context.Context, scope Scope, facts *mods.Mo
 	if o.Version.AppID == "" {
 		o.Limitations = append(o.Limitations, "GAME_VERSION_UNAVAILABLE")
 	}
-	if factsErr != nil || facts == nil {
-		o.Limitations = append(o.Limitations, "MOD_FACTS_UNAVAILABLE")
-	} else {
-		for _, m := range facts.Items {
-			if !slices.Contains(m.EnabledWorlds, scope.WorldID) {
-				continue
-			}
-			if len(o.Mods) == MaxMods {
-				o.Limitations = append(o.Limitations, "MOD_LIMIT_REACHED")
-				break
-			}
-			item := Mod{ID: m.ID, Name: redact(m.Name), Dependencies: append([]string(nil), m.Dependencies...)}
-			if !m.CachedDependenciesAvailable {
-				o.Limitations = append(o.Limitations, "DECLARED_DEPENDENCIES_UNKNOWN")
-			}
-			if len(item.Dependencies) > 64 {
-				item.Dependencies = item.Dependencies[:64]
-				o.Limitations = append(o.Limitations, "DEPENDENCY_LIMIT_REACHED")
-			}
-			// Room-wide current/latest values may describe another installation.
-			// Only this exact placement supplies the installed version evidence.
-			for _, v := range m.RuntimeVersions {
-				if v.TargetID == target.TargetID && v.InstallationID == target.InstallationID {
-					item.Version, item.Manifest = v.Version, v.SteamManifestID
-					if v.Name != "" {
-						item.Name = redact(v.Name)
-					}
-					item.DSTCompatible, item.APIVersion, item.FileStatus = v.DSTCompatible, v.APIVersion, v.FileStatus
-					// A file may exist in Workshop content while DST's local
-					// entry/link is missing or invalid. Presence is not usable installation.
-					if v.Status == "not_installed" && item.FileStatus == "ready" {
-						item.FileStatus = "invalid"
-					}
-					if v.MetadataReason != "" {
-						o.Limitations = append(o.Limitations, "MOD_METADATA_UNAVAILABLE")
-					}
-					break
-				}
-			}
-
-			if item.FileStatus == "ready" {
-				item.FileStatus = "present"
-			}
-			if item.FileStatus == "" {
-				item.FileStatus = "unknown"
-			}
-			if item.DSTCompatible == nil {
-				o.Limitations = append(o.Limitations, "DST_DECLARATION_UNKNOWN")
-			}
-
-			if item.FileStatus == "unknown" {
-				o.Limitations = append(o.Limitations, "MOD_FILE_STATUS_UNKNOWN")
-			}
-			o.Mods = append(o.Mods, item)
-		}
-		slices.SortFunc(o.Mods, func(a, b Mod) int {
-			if a.ID < b.ID {
-				return -1
-			}
-			if a.ID > b.ID {
-				return 1
-			}
-			return 0
-		})
-	}
+	CollectMods(&o, facts, factsErr)
 	if config, configErr := s.Mods.ConfigurationFile(ctx, scope.RoomID, scope.WorldID); configErr == nil {
 		o.ConfigurationRevision = config.Revision
 	} else {
@@ -192,4 +128,74 @@ func (s *RuntimeSource) Collect(ctx context.Context, scope Scope, facts *mods.Mo
 	o.Limitations = unique(o.Limitations)
 	in.Observation = o
 	return in, nil
+}
+
+// CollectMods limits room-wide compatibility facts to the enabled mods and
+// installed files at the observation's exact world, machine and installation.
+func CollectMods(o *Observation, facts *mods.ModList, factsErr error) {
+	if factsErr != nil || facts == nil {
+		o.Limitations = append(o.Limitations, "MOD_FACTS_UNAVAILABLE")
+	} else {
+		for _, m := range facts.Items {
+			if !slices.Contains(m.EnabledWorlds, o.WorldID) {
+				continue
+			}
+			if len(o.Mods) == MaxMods {
+				o.Limitations = append(o.Limitations, "MOD_LIMIT_REACHED")
+				break
+			}
+			item := Mod{ID: m.ID, Name: redact(m.Name), Dependencies: append([]string(nil), m.Dependencies...)}
+			if !m.CachedDependenciesAvailable {
+				o.Limitations = append(o.Limitations, "DECLARED_DEPENDENCIES_UNKNOWN")
+			}
+			if len(item.Dependencies) > 64 {
+				item.Dependencies = item.Dependencies[:64]
+				o.Limitations = append(o.Limitations, "DEPENDENCY_LIMIT_REACHED")
+			}
+			// Room-wide current/latest values may describe another installation.
+			// Only this exact placement supplies the installed version evidence.
+			for _, v := range m.RuntimeVersions {
+				if v.TargetID == o.TargetID && v.InstallationID == o.InstallationID {
+					item.Version, item.Manifest = v.Version, v.SteamManifestID
+					if v.Name != "" {
+						item.Name = redact(v.Name)
+					}
+					item.DSTCompatible, item.APIVersion, item.FileStatus = v.DSTCompatible, v.APIVersion, v.FileStatus
+					// A file may exist in Workshop content while DST's local
+					// entry/link is missing or invalid. Presence is not usable installation.
+					if v.Status == "not_installed" && item.FileStatus == "ready" {
+						item.FileStatus = "invalid"
+					}
+					if v.MetadataReason != "" {
+						o.Limitations = append(o.Limitations, "MOD_METADATA_UNAVAILABLE")
+					}
+					break
+				}
+			}
+
+			if item.FileStatus == "ready" {
+				item.FileStatus = "present"
+			}
+			if item.FileStatus == "" {
+				item.FileStatus = "unknown"
+			}
+			if item.DSTCompatible == nil {
+				o.Limitations = append(o.Limitations, "DST_DECLARATION_UNKNOWN")
+			}
+
+			if item.FileStatus == "unknown" {
+				o.Limitations = append(o.Limitations, "MOD_FILE_STATUS_UNKNOWN")
+			}
+			o.Mods = append(o.Mods, item)
+		}
+		slices.SortFunc(o.Mods, func(a, b Mod) int {
+			if a.ID < b.ID {
+				return -1
+			}
+			if a.ID > b.ID {
+				return 1
+			}
+			return 0
+		})
+	}
 }

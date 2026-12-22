@@ -326,6 +326,10 @@ func TestTopologyRouteUpdateKeepsAppliedRouteSeparate(t *testing.T) {
 	if len(updated.AppliedShardLinks) != 0 {
 		t.Fatalf("route plan changed current route=%#v", updated.AppliedShardLinks)
 	}
+	stored, err := service.StoredAppliedShardLinks(room.ID)
+	if err != nil || len(stored) != 0 {
+		t.Fatalf("read-only check exposed a planned route: %#v err=%v", stored, err)
+	}
 	resolved, err := service.ResolveAppliedShardLinks(context.Background(), room.ID)
 	if err != nil || len(resolved) != 0 {
 		t.Fatalf("resolved applied links=%#v err=%v", resolved, err)

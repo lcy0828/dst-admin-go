@@ -332,6 +332,18 @@ func TestRoomHandlerMovesRemoteOnlyRoomToRuntimeRecovery(t *testing.T) {
 	router := gin.New()
 	handler.Register(router.Group("/api/v2"))
 	roomID := rooms.EncodeID("remote_room")
+	_, release, err := roomops.Acquire(t.Context(), roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := performJSON(router, http.MethodDelete, "/api/v2/rooms/"+roomID, map[string]interface{}{
+		"confirmation": "远端房间",
+	}, nil, "")
+	release()
+	assertStatus(t, busy, http.StatusConflict)
+	if mover.roomID != "" {
+		t.Fatal("started a remote move during a competing room operation")
+	}
 	response := performJSON(router, http.MethodDelete, "/api/v2/rooms/"+roomID, map[string]interface{}{
 		"confirmation": "远端房间",
 	}, nil, "")

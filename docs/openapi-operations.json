@@ -1,5 +1,5 @@
 {
-  "operationsSHA256": "f89ff035fed474bf75b1c5b4ef269a312cd43e6971c0a69fc362b153a2ee3278",
+  "operationsSHA256": "ce527a7936182b9b201c2655245759bbebecb7f9731b126dcb5521e07c3eb279",
   "operations": [
     {
       "operationId": "activateModPublication",
@@ -511,6 +511,21 @@
       "title": "Check Workshop versions and persist the room update workflow state"
     },
     {
+      "operationId": "checkRoomReadiness",
+      "method": "GET",
+      "path": "/rooms/{roomId}/start-check",
+      "transport": "json",
+      "tags": [
+        "diagnostic",
+        "network",
+        "room"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Check a room's startup, networking and join evidence without changing the game"
+    },
+    {
       "operationId": "checkSoftwareRelease",
       "method": "GET",
       "path": "/system/software/check",
@@ -760,6 +775,20 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Request a consistent manual backup through a persistent job"
+    },
+    {
+      "operationId": "createRoomCheckInvitation",
+      "method": "POST",
+      "path": "/rooms/{roomId}/start-check/invitation",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Issue a new ten-minute in-game chat challenge and invalidate the previous one"
     },
     {
       "operationId": "createRoomLocation",
@@ -2343,6 +2372,19 @@
       "risk": "low",
       "runtime": "any",
       "title": "Get room recovery settings, world recovery status and active alerts"
+    },
+    {
+      "operationId": "getRoomShare",
+      "method": "GET",
+      "path": "/rooms/{roomId}/share",
+      "transport": "json",
+      "tags": [
+        "room"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Read the current private invitation settings and active link token"
     },
     {
       "operationId": "getRoomTeleportPreview",
@@ -4681,6 +4723,20 @@
       "title": "Revoke MCP credential and block further calls"
     },
     {
+      "operationId": "revokeRoomShare",
+      "method": "DELETE",
+      "path": "/rooms/{roomId}/share",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Immediately revoke a room link and retain the editable text"
+    },
+    {
       "operationId": "rollbackWorldRuntime",
       "method": "POST",
       "path": "/rooms/{roomId}/worlds/{worldId}/runtime/actions/rollback",
@@ -4848,6 +4904,20 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Save the current mod configurations of all worlds as a reusable preset"
+    },
+    {
+      "operationId": "saveRoomShare",
+      "method": "PUT",
+      "path": "/rooms/{roomId}/share",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Create, edit or rotate a room invitation"
     },
     {
       "operationId": "saveSoftwareUpdateSettings",
@@ -5794,6 +5864,20 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Upload a local DST archive and start a deep analysis job"
+    },
+    {
+      "operationId": "visitRoomShare",
+      "method": "POST",
+      "path": "/public/room-share",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "room"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Read a limited public room card using an expiring link token"
     }
   ]
 }

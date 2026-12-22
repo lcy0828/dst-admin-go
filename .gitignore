@@ -16,6 +16,7 @@
 /Klei/
 /conf/app.conf
 /conf/app.conf.bak
+**/room-shares/link.key
 /agent/conf/app.conf
 
 # AstrBot source checks and local packaging

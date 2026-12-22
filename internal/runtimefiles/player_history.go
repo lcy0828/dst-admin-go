@@ -279,3 +279,7 @@ func (w *playerHistoryWorld) applyLine(clock *dsttime.LogClock, shard, line stri
 	w.players[id] = p
 	return nil
 }
+
+// IsPlayerJoinLine recognizes a timestamp-stripped server event without
+// exposing the player's identifier or display name to a readiness report.
+func IsPlayerJoinLine(payload string) bool { return historyAuthenticated.MatchString(payload) }

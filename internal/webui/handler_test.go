@@ -41,6 +41,7 @@ func TestWrapServesAPIAssetsAndSPAFallback(t *testing.T) {
 		{path: "/assets/app.js", status: http.StatusOK, body: "window.app=true", cacheMatch: "immutable"},
 		{path: "/", status: http.StatusOK, body: "<main>app</main>", cacheMatch: "no-cache"},
 		{path: "/index.html", status: http.StatusOK, body: "<main>app</main>", cacheMatch: "no-cache"},
+		{path: "/share", status: http.StatusOK, body: "<main>app</main>", cacheMatch: "no-store"},
 		{path: "/servers/commands", status: http.StatusOK, body: "<main>app</main>", cacheMatch: "no-cache"},
 		{path: "/assets/missing.js", status: http.StatusNotFound},
 	} {
@@ -50,6 +51,9 @@ func TestWrapServesAPIAssetsAndSPAFallback(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			if response.Code != test.status || !strings.Contains(response.Body.String(), test.body) {
 				t.Fatalf("status=%d body=%q", response.Code, response.Body.String())
+			}
+			if test.path == "/share" && (response.Header().Get("Referrer-Policy") != "no-referrer" || response.Header().Get("X-Frame-Options") != "DENY") {
+				t.Fatal("missing invitation privacy headers")
 			}
 			if test.cacheMatch != "" && !strings.Contains(response.Header().Get("Cache-Control"), test.cacheMatch) {
 				t.Fatalf("cache-control=%q", response.Header().Get("Cache-Control"))

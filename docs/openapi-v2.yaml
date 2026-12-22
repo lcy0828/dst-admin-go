@@ -39,6 +39,121 @@ tags:
   - name: Save Imports
   - name: Entity Catalog
 paths:
+  /rooms/{roomId}/start-check:
+    parameters: [{ $ref: "#/components/parameters/RoomID" }]
+    get:
+      tags: [Rooms, Diagnostics]
+      operationId: checkRoomReadiness
+      summary: Check a room's startup, networking and join evidence without changing the game
+      description: On demand only. Reads from the actual assigned machines. Unknown findings are inconclusive. Joining and receiving an in-game code cannot establish the network origin or prove public UDP reachability.
+      x-dst-access: { profile: panel-manage, category: status, access: read }
+      x-dst-intent:
+        purpose: "检查房间开服条件、各世界加载、认证、端口、模组、跨世界连接和最近进服证据，给出处理建议"
+        actions: ["开服检查", "检查网络", "排查无法加入"]
+        queries: ["朋友搜不到我的房间怎么办", "显示运行中却进不去", "洞穴连不上地面", "怎么确认开服成功"]
+        terms: ["开服体检", "联机失败", "进不去", "端口冲突", "外网", "进服", "认证失败"]
+        resultNotes: "按问题逐项说明。未验证不能推断成功或失败，普通进服或收到验证码无法证明网络来源。"
+      x-dst-tool: { tags: [diagnostic, room, network], readOnly: true, runtime: any }
+      responses:
+        "200": { description: Readiness report, content: { application/json: { schema: { $ref: "#/components/schemas/RoomReadinessEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { description: Too many concurrent room checks }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /rooms/{roomId}/start-check/invitation:
+    parameters: [{ $ref: "#/components/parameters/RoomID" }]
+    post:
+      tags: [Rooms, Diagnostics]
+      operationId: createRoomCheckInvitation
+      summary: Issue a new ten-minute in-game chat challenge and invalidate the previous one
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: write }
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false } } } }
+      responses:
+        "200": { description: Private challenge for this room, content: { application/json: { schema: { $ref: "#/components/schemas/RoomCheckInvitationEnvelope" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "423": { description: Managed member }
+        "429": { description: Too many active invitations }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /rooms/{roomId}/share:
+    parameters: [{ $ref: "#/components/parameters/RoomID" }]
+    get:
+      tags: [Rooms]
+      operationId: getRoomShare
+      summary: Read the current private invitation settings and active link token
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: read }
+      responses:
+        "200": { description: Current settings, content: { application/json: { schema: { $ref: "#/components/schemas/RoomShareEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    put:
+      tags: [Rooms]
+      operationId: saveRoomShare
+      summary: Create, edit or rotate a room invitation
+      description: Supply the last observed revision. New, expired, revoked or rotated links need validHours. Omit validHours to retain the expiry on edits. Only publish a direct address when deliberately supplied.
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: write }
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SaveRoomShare" } } } }
+      responses:
+        "200": { description: Updated settings, content: { application/json: { schema: { $ref: "#/components/schemas/RoomShareEnvelope" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "423": { description: Managed member }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    delete:
+      tags: [Rooms]
+      operationId: revokeRoomShare
+      summary: Immediately revoke a room link and retain the editable text
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: write }
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision: { type: string, minLength: 1, maxLength: 36 }
+      responses:
+        "200": { description: Revoked settings, content: { application/json: { schema: { $ref: "#/components/schemas/RoomShareEnvelope" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /public/room-share:
+    post:
+      tags: [Rooms]
+      operationId: visitRoomShare
+      summary: Read a limited public room card using an expiring link token
+      description: No session required. The token belongs in the JSON body only. The browser link uses a URL fragment. No player identities, game passwords, technical IDs or management settings are returned.
+      security: []
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: read }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+      responses:
+        "200": { description: Public fields only, content: { application/json: { schema: { $ref: "#/components/schemas/PublicRoomShareEnvelope" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { description: Visit limit reached }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /rooms/{roomId}/performance:
     get:
       tags: [WorldState, Runtime]
@@ -11403,6 +11518,116 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
   schemas:
+    RoomReadiness:
+      type: object
+      required: [roomId, checkedAt, status, checks]
+      properties:
+        roomId: { type: string }
+        checkedAt: { type: string, format: date-time }
+        status: { type: string, enum: [pass, warning, fail, unknown] }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [code, title, status, message]
+            properties:
+              code: { type: string }
+              reason: { type: string, description: Specific reason for a finding when available }
+              attemptId: { type: string, format: uuid, description: Public trial identifier for detecting a replaced invitation }
+              title: { type: string }
+              status: { type: string, enum: [pass, warning, fail, unknown] }
+              message: { type: string }
+              advice: { type: string }
+              action: { type: string, enum: [room_settings, world_settings, steam_settings, game_update, mods, mod_diagnostics, logs, topology, runtime, token, share] }
+              worldId: { type: string }
+              worldName: { type: string }
+              targetId: { type: string }
+              installationId: { type: string }
+              port: { type: integer }
+              observedAt: { type: string, format: date-time }
+    RoomCheckInvitation:
+      type: object
+      required: [code, expiresAt, attemptId]
+      properties:
+        attemptId: { type: string, format: uuid }
+        code: { type: string, pattern: '^DST-[A-F0-9]{12}$' }
+        expiresAt: { type: string, format: date-time }
+    SaveRoomShare:
+      type: object
+      additionalProperties: false
+      required: [revision, rotate, announcement, rules, maintenance]
+      dependentRequired: { host: [port], port: [host] }
+      properties:
+        revision: { type: string, minLength: 1, maxLength: 36 }
+        rotate: { type: boolean }
+        validHours: { type: integer, minimum: 1, maximum: 720 }
+        announcement: { type: string, maxLength: 500 }
+        rules: { type: string, maxLength: 1500 }
+        maintenance: { type: string, maxLength: 500 }
+        host: { type: string, minLength: 1, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+    RoomShare:
+      type: object
+      additionalProperties: false
+      required: [active, revision, announcement, rules, maintenance]
+      properties:
+        active: { type: boolean }
+        readOnly: { type: boolean, description: Managed members can only revoke an existing local invitation }
+        revision: { type: string, description: Opaque value from GET. Re-read on conflict. }
+        token: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+        expiresAt: { type: string, format: date-time }
+        announcement: { type: string }
+        rules: { type: string }
+        maintenance: { type: string }
+        host: { type: string }
+        port: { type: integer }
+    PublicRoomShare:
+      type: object
+      additionalProperties: false
+      required: [name, announcement, rules, maintenance, expiresAt, status, observedAt]
+      properties:
+        name: { type: string, description: Empty when no configured name is available }
+        maxPlayers: { type: integer, minimum: 1 }
+        passwordProtected: { type: boolean }
+        announcement: { type: string }
+        rules: { type: string }
+        maintenance: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        expiresAt: { type: string, format: date-time }
+        status: { type: string, enum: [running, partial, starting, stopped, unknown] }
+        online: { type: integer, minimum: 0 }
+        day: { type: integer, minimum: 1 }
+        season: { type: string, enum: [spring, summer, autumn, winter] }
+        observedAt: { type: string, format: date-time }
+    RoomReadinessEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/RoomReadiness" }
+        error: { type: [object, 'null'] }
+        meta: { $ref: "#/components/schemas/Meta" }
+    RoomCheckInvitationEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/RoomCheckInvitation" }
+        error: { type: [object, 'null'] }
+        meta: { $ref: "#/components/schemas/Meta" }
+    RoomShareEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/RoomShare" }
+        error: { type: [object, 'null'] }
+        meta: { $ref: "#/components/schemas/Meta" }
+    PublicRoomShareEnvelope:
+      type: object
+      required: [data, error, meta]
+      properties:
+        data: { $ref: "#/components/schemas/PublicRoomShare" }
+        error: { type: [object, 'null'] }
+        meta: { $ref: "#/components/schemas/Meta" }
     RoomLocation:
       type: object
       additionalProperties: false

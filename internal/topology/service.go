@@ -271,6 +271,16 @@ func (s *Service) ResolveDesiredShardLinks(ctx context.Context, roomID string) (
 	return publicStoredShardLinks(result.record.ShardLinks), nil
 }
 
+// StoredAppliedShardLinks reads an already routed room without replanning
+// placements, refreshing all inventories or changing the runtime catalog.
+func (s *Service) StoredAppliedShardLinks(roomID string) ([]ShardLink, error) {
+	record, err := s.store.load(roomID)
+	if err != nil {
+		return nil, err
+	}
+	return publicStoredShardLinks(record.AppliedShardLinks), nil
+}
+
 func (s *Service) ResolveAppliedShardLinks(ctx context.Context, roomID string) ([]ShardLink, error) {
 	result, err := s.plan(ctx, roomID, nil)
 	if err != nil {

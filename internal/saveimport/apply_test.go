@@ -977,3 +977,31 @@ func createManagedRoom(t *testing.T, app applyTestApp, directory, name, token st
 	}
 	return room
 }
+
+func TestNewAndClonedImportsResetRoomBeforePublication(t *testing.T) {
+	for _, mode := range []ApplyMode{ApplyModeNew, ApplyModeClone} {
+		t.Run(string(mode), func(t *testing.T) {
+			app := newApplyTestApp(t)
+			room := createManagedRoom(t, app, "Previous", "Previous", "", 12001, "old")
+			dir := filepath.Join(app.saveRoot, room.DirectoryName)
+			if err := os.Rename(dir, filepath.Join(app.saveRoot, ".moved")); err != nil {
+				t.Fatal(err)
+			}
+			reset := false
+			app.rooms.AddRoomResetLifecycle(func(id string) {
+				if _, err := os.Lstat(dir); !os.IsNotExist(err) || id != room.ID {
+					t.Fatal("room reset too late or for wrong room")
+				}
+				reset = true
+			})
+			v := uploadAnalyzedImportWithMod(t, app, "room")
+			_, err := app.service.Apply(t.Context(), v.ID, "job", ApplyRequest{
+				CandidateID: v.Manifest.Candidates[0].ID, Mode: mode, DirectoryName: room.DirectoryName,
+				RoomName: "New", TokenPolicy: TokenSource, NetworkPolicy: NetworkAuto, ModPolicy: ModsPreserve,
+			})
+			if err != nil || !reset {
+				t.Fatalf("import did not invalidate previous invitations: %v", err)
+			}
+		})
+	}
+}

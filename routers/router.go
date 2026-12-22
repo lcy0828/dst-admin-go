@@ -57,10 +57,12 @@ import (
 	"dont/internal/placementmigration"
 	"dont/internal/playeractivity"
 	playerapi "dont/internal/players"
+	"dont/internal/roomcheck"
 	"dont/internal/roomprotection"
 	"dont/internal/roomprovision"
 	"dont/internal/roomreset"
 	"dont/internal/rooms"
+	"dont/internal/roomshare"
 	"dont/internal/runtimeaudit"
 	"dont/internal/runtimecpu"
 	"dont/internal/runtimedriver"
@@ -176,6 +178,11 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	}
 	authHandler := httpapi.NewAuthHandler(authService)
 	roomStore := rooms.NewStore(models.DB(), tablePrefix)
+	shareStore, err := roomshare.NewStore(models.DB(), tablePrefix)
+	if err != nil {
+		return nil, err
+	}
+	roomStore.RemoveRoomShare = shareStore.Remove
 	if err := roomStore.Migrate(); err != nil {
 		return nil, err
 	}
@@ -1534,6 +1541,20 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	modDiagnosticService := moddiagnostics.NewService(&moddiagnostics.RuntimeSource{
 		Catalog: roomService, Mods: modControlService, Logs: logService, Events: runtimeAuditService, Router: runtimeDriverRouter,
 	}, modDiagnosticStore)
+	roomChecks := roomcheck.NewService(roomcheck.Sources{
+		Catalog: roomService, Router: runtimeDriverRouter, Mods: modControlService, Logs: logService,
+		Events: runtimeAuditService, Versions: gameUpdateService, Topology: topologyService,
+	})
+	// This reader only inspects the recent game logs. It does not sync chat history.
+	checkChat, err := chatlogs.NewService(roomService, logService)
+	if err != nil {
+		return nil, err
+	}
+	invitations := roomcheck.NewInvitations(roomService, checkChat)
+	shares := roomshare.New(shareStore, filepath.Join(filepath.Dir(config.ConfigPath), "room-shares"), roomService, distributedRuntimeBridge, configurationService)
+	roomService.AddRoomResetLifecycle(shares.ForgetRoom)
+	roomService.AddRoomResetLifecycle(invitations.ForgetRoom)
+	roomAccess := httpapi.NewRoomAccessHandler(roomChecks, invitations, shares, deploymentProfile.MemberEnabled)
 	gameReleaseCoordinator.ConfigureModDiagnostics(modDiagnosticService)
 	modDiagnosticHandler := httpapi.NewModDiagnosticsHandler(modDiagnosticService)
 	gameReleaseCoordinator.ConfigureNotifier(gameNotificationService)
@@ -1693,6 +1714,7 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		ctx := aicontrol.WithRequestMetadata(c.Request.Context(), aicontrol.RequestAccess(c.Request, c.ClientIP()))
 		aiService.MCP(c.Writer, c.Request.WithContext(ctx))
 	})
+	router.POST("/api/v2/public/room-share", roomAccess.Visit)
 	api := router.Group("/api", adminIPPolicy, httpapi.RequireSession(authService, func(secret string) (authn.Admin, error) {
 		if !aiService.Enabled() {
 			return authn.Admin{}, authn.ErrInvalidSession
@@ -1731,6 +1753,7 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 			return readiness
 		}))
 		roomHandler.Register(v2)
+		roomAccess.Register(v2)
 		runtimeAuditHandler.Register(v2)
 		httpapi.NewRuntimeProtectionHandler(protection).Register(v2)
 		runtimeHandler.Register(v2)

@@ -196,7 +196,7 @@ For remote machines running native game processes, use the native Agent package.
 - **AI control and troubleshooting**: [Browser assistant and MCP](docs/ai-assistant.en.md)
 
 - **Mod management** · [Restore settings, share presets and upload mod files](docs/mod-management.en.md) · [Check for conflicts on a copy](docs/mod-diagnostics.en.md)
-- **Run and maintain**: [Game server installation](docs/game-installation-management.en.md) · [LuaJIT2 installation](docs/luajit-installation.en.md) · [Workshop networking](docs/workshop-network.en.md) · [Game and mod analysis](docs/mod-diagnostics.en.md) · [Upgrades and rollback](docs/deployment-and-rollback.en.md) · [Game workbench](docs/game-workbench.en.md) · [Player activity and recording settings](docs/player-activity.en.md) · [Email and Webhook notifications](docs/notifications.en.md)
+- **Run and maintain**: [Room checks and invitations](docs/room-readiness.en.md) · [Game server installation](docs/game-installation-management.en.md) · [LuaJIT2 installation](docs/luajit-installation.en.md) · [Workshop networking](docs/workshop-network.en.md) · [Game and mod analysis](docs/mod-diagnostics.en.md) · [Upgrades and rollback](docs/deployment-and-rollback.en.md) · [Game workbench](docs/game-workbench.en.md) · [Player activity and recording settings](docs/player-activity.en.md) · [Email and Webhook notifications](docs/notifications.en.md)
 - **Contribute**: [Development guide](docs/development.en.md) · [Frontend source](https://github.com/lcy0828/dst-admin-vue) · [Issue tracker](https://github.com/lcy0828/dst-admin-go/issues)
 
 ## Community
