@@ -16,13 +16,13 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star, register
 
 from .capabilities import Directory
-from .configuration import CATEGORIES, ConfigEditor, Configuration, fingerprint, migrate_v2
+from .configuration import ConfigEditor, Configuration, fingerprint, migrate_v2
 from .connections import Connections
-from .display import chat_text
+from .display import BINDING_CODE, chat_text
 from .engine import Engine
 from .gateway import Gateway, QueryError, check_submission
 from .generic import GenericOperations
-from .group_permissions import ALL_WRITES, GroupRoles, grants, simple_access
+from .group_permissions import ALL_WRITES, GroupRoles, grants, read_scope, simple_access
 from .group_permissions import enabled as group_permissions_enabled
 from .jobs import Actions
 from .message_templates import MessageTemplates
@@ -31,6 +31,7 @@ from .model_tools import ModelTools
 from .native_permissions import check_native
 from .notifications import Notifications
 from .onboarding import Enrollment, RoomCatalog, dynamic_effective
+from .player_self import PlayerSelf
 from .policy import Actor, Policy
 from .private_connection import PrivateManager, PrivatePanel
 from .read_receipts import ReadReceipts
@@ -72,6 +73,7 @@ class DSTCompanion(Star):
         self.catalog = RoomCatalog(self.discover_read, self.connection_identity)
         self.notifications = Notifications(self)
         self.setup = Setup(self)
+        self.player_self = PlayerSelf(self)
         self.config_errors = {}
         self.config_editor = ConfigEditor(config, getattr(config, "save_config_async", None))
         self.state = State()
@@ -91,7 +93,12 @@ class DSTCompanion(Star):
             write_guard=lambda actor: self.generic.ensure_current(actor.event, actor),
         )
         self.read_receipts = ReadReceipts(self.get_kv_data, self.put_kv_data)
-        self.directory = Directory(self.gateway, version=lambda: self.private_panel.protocol if self.private_panel.configured else 1, receipts=self.read_receipts)
+        self.directory = Directory(
+            self.gateway,
+            version=lambda: self.private_panel.protocol if self.private_panel.configured else 1,
+            receipts=self.read_receipts,
+            scoped=lambda: self.private_panel.configured and self.private_panel.role_access,
+        )
         self.directory.fetch_one = self.generic.recipe
         self.policy.directory = self.directory
         self.background = asyncio.Semaphore(1)
@@ -146,16 +153,13 @@ class DSTCompanion(Star):
             return None
         rooms = tuple(effective["rooms"])
         scope = (str(event.get_platform_id()), str(event.message_obj.self_id), session)
-        visibility = frozenset(effective["categories"])
         writes = tuple(effective["writeAllowlist"])
         workbench = effective["workbenchMode"]
-        disabled = tuple(effective["disabledCapabilities"])
         simple = simple_access(self.config)
         if simple:
-            # Everyone reads every category; administrators manage everything.
-            visibility = frozenset(CATEGORIES)
             writes, workbench = (ALL_WRITES, "all") if role != "game-read" else ((), "off")
         group_role, policy_revision = "", ""
+        rule = None
         if group_permissions_enabled(self.config):
             group_role = self.group_roles.current(event)
             try:
@@ -166,13 +170,11 @@ class DSTCompanion(Star):
             except (ValueError, TypeError, KeyError):
                 self.config_errors[session] = "群角色权限配置无效，请维护者检查。"
                 return None
-            disabled = tuple(sorted(set(disabled) | set(rule["deny"])))
             if simple:
                 manage = group_role in {"admin", "owner", "maintainer"}
                 writes, workbench = (ALL_WRITES, "all") if manage else ((), "off")
                 role = "game-manage" if manage else "game-read"
             else:
-                visibility &= frozenset(rule["read"])
                 writes = tuple(rule["write"])
                 workbench = rule["workbench"]
                 role = "game-manage" if writes or workbench != "off" else "game-read"
@@ -180,26 +182,42 @@ class DSTCompanion(Star):
                 role = "panel-manage"
             if not self.server(True) or not self.group_roles.verified(event):
                 role, writes, workbench = "game-read", (), "off"
+        service = self.private_panel.self_enabled_rooms if self.private_panel.configured else None
+        enabled_rooms = tuple(r for r in rooms if r in (service or ()))
+        member = service is not None and (group_role == "member" or role == "game-read")
+        protected = tuple(r for r in rooms if r in self.private_panel.self_only_rooms) if member else ()
+        reads = read_scope(
+            effective, rule, simple=simple, self_enabled=bool(enabled_rooms),
+            self_only=bool(protected) and len(protected) == len(rooms),
+            scoped_tools={t.name for t in self.private_panel.tools} if self.directory.scoped() else None,
+        )
         connection_id = self.action_connection_identity()
         revision = fingerprint([effective.revision, connection_id, policy_revision,
                                 self.config.get("permission_mode", "legacy")])
+        if protected:
+            # Invalidate pending menus, nickname matches and stored selections.
+            revision = fingerprint([revision, protected])
         return Actor(
             (*scope, user),
             scope,
             user,
             role,
             rooms,
-            visibility,
+            reads.visibility,
             event,
             writes,
             revision,
             effective["pageSize"],
             effective["directoryTTL"],
             connection_id,
-            disabled,
+            reads.disabled_capabilities,
             workbench,
             group_role,
             simple,
+            self_only_rooms=protected,
+            self_enabled_rooms=enabled_rooms,
+            self_queries=reads.self_queries,
+            member=member,
         )
 
     async def ensure_enrollment(self):
@@ -239,7 +257,7 @@ class DSTCompanion(Star):
 
                 try:
                     await self.private_panel.refresh()
-                    if self.private_panel.full_access:
+                    if self.private_panel.full_access or self.private_panel.role_access:
                         await migrate_private_groups(self)
                 except (QueryError, OSError, TimeoutError):
                     self.logger.warning("私有面板连接暂不可用，保留原群与播报记录。")
@@ -308,17 +326,6 @@ class DSTCompanion(Star):
         rows = self.catalog.rows if self.catalog.valid() else []
         return dynamic_effective(base, rows, selection)
 
-    def preview(self, session):
-        effective = self.effective(session)
-        return {
-            "revision": effective.revision,
-            "mode": effective["mode"],
-            "rooms": list(effective["rooms"]),
-            "categories": list(effective["categories"]),
-            "writeAllowlist": list(effective["writeAllowlist"]),
-            "pageSize": effective["pageSize"],
-        }
-
     def action_connection_identity(self):
         values = []
         for server in (self.server(False), self.server(True)):
@@ -347,9 +354,19 @@ class DSTCompanion(Star):
 
     async def prepare(self, event):
         session = str(event.unified_msg_origin)
+        if (self.private_panel.configured and self.private_panel.self_enabled_rooms is not None
+                and time.monotonic() >= self.private_panel.until and self.allowed(session)):
+            try:
+                await self.private_panel.refresh()
+            except Exception:
+                return False
         if group_permissions_enabled(self.config) and self.allowed(session):
             try:
-                await self.group_roles.refresh(event)
+                # Do not reuse a cached admin exemption for private rooms. The
+                # ordinary reader path retains the existing low-cost role TTL.
+                elevated = (self.private_panel.configured and self.private_panel.self_only_rooms
+                            and self.group_roles.current(event) in {"owner", "admin"})
+                await self.group_roles.refresh(event, force=bool(elevated))
             except QueryError:
                 pass  # Reads remain available; stale management identity is invalidated.
         if self.allowed(session) and group_origin(session) in self.enrollment.records:
@@ -398,7 +415,10 @@ class DSTCompanion(Star):
         if self.private_panel.configured:
             await self.private_panel.refresh()
             if write and group_permissions_enabled(self.config) and not self.private_panel.full_access:
-                raise QueryError("PANEL_FULL_CREDENTIAL_REQUIRED")
+                # Role keys only run the panel's filtered fixed capabilities.
+                # A read-only role has no run tool in its negotiated directory.
+                if not self.private_panel.role_access or name != "api_runBotCapability":
+                    raise QueryError("PERMISSION_DENIED")
         check_submission()
         if name == "companion_gateway":
             if not self.private_panel.configured or "companion-gateway-v1" not in self.private_panel.features:
@@ -432,7 +452,7 @@ class DSTCompanion(Star):
             raise QueryError("PANEL_DISCONNECTED")
         tool = next((t for t in runtime.client.tools if t.name == name), None)
         if tool is None:
-            raise QueryError("CAPABILITY_MISSING")
+            raise QueryError("AI_SCOPE_DENIED" if self.directory.scoped() else "CAPABILITY_MISSING")
         if (
             not write
             and name not in {"find_api", "call_api"}
@@ -623,6 +643,15 @@ class DSTCompanion(Star):
         session = str(event.unified_msg_origin)
         if group_origin(session) in self.enrollment.records and self.allowed(session):
             parsed_input = self.input(event)
+            if parsed_input and parsed_input[1] and BINDING_CODE.search(parsed_input[0]):
+                event.stop_event()
+                self.claim_request(None, event)
+                await self.send_reply(event, "请在游戏公屏发送验证码，然后回群发送“确认绑定”。")
+                return
+            if (not any(isinstance(part, C.At) and str(part.qq) != str(event.message_obj.self_id)
+                        for part in event.get_messages())
+                    and await self.player_self.handle(event, parsed_input)):
+                return
             provisional = self.actor(event, allow_stale=True)
             owned = bool(
                 provisional
@@ -736,50 +765,6 @@ class DSTCompanion(Star):
                     event,
                     "迁移未确认，可能存在并发编辑；请检查 WebUI 最终配置，本次没有重载其他插件。",
                 )
-            return
-        if woken and text in {"自检", "机器人自检", "配置预览"}:
-            event.stop_event()
-            if not event.is_admin():
-                await self.send_reply(event, "机器人自检仅向 AstrBot 管理员开放。")
-            else:
-                runtime = self.manager.mcp_server_runtime_view.get(self.server(False))
-                management = self.manager.mcp_server_runtime_view.get(self.server(True))
-                names = {t.name for t in runtime.client.tools} if runtime else set()
-                management_names = (
-                    {t.name for t in management.client.tools} if management else set()
-                )
-                required = {
-                    "api_listRooms",
-                    "api_listBotCapabilities",
-                    "api_queryBotCapability",
-                    "api_listRoomWorlds",
-                    "api_listWorldStates",
-                    "api_listRoomPlayers",
-                    "api_resolveRoomPlayer",
-                    "api_getRoomPlayerInventory",
-                }
-                missing = sorted(required - names)
-                text = (
-                    "MCP："
-                    + ("已连接" if runtime else "未连接")
-                    + f" · 目录 {len(names)} 项\n权限：{actor.role} · 已配置 {len(actor.rooms)} 个房间\n"
-                )
-                text += "缺少能力：" + (", ".join(missing) if missing else "无")
-                if actor.role != "game-read":
-                    management_required = {
-                        "api_runBotCapability",
-                        "api_getBotCapabilityResult",
-                        "api_getJob",
-                    }
-                    text += "\n管理连接：" + ("已连接" if management else "未连接")
-                    text += " · 缺少能力：" + (
-                        ", ".join(sorted(management_required - management_names)) or "无"
-                    )
-                text += f"\n在途/排队 {len(self.gateway.pending)}/32 · 累计读取 {self.gateway.calls} · 合并 {self.gateway.merged}\n统一播报：{self.notifications.status}。"
-                text += "\n有效配置：" + json.dumps(
-                    self.preview(str(event.unified_msg_origin)), ensure_ascii=False
-                )
-                await self.send_reply(event, text)
             return
         # Only recognised routes claim the event before an await, so a slow
         # read cannot race default model generation.
@@ -1046,7 +1031,14 @@ class DSTCompanion(Star):
             request.system_prompt += STYLE
         if self.stop_obsolete_model(event):
             return
+        if actor and actor.self_enabled_rooms:
+            request.system_prompt += (
+                "\n玩家自助由插件在群内直接处理，不能代用户申请、确认或绑定。"
+                "请提示发送 /dst 玩家自助，不得要求公开验证码。"
+            )
         evidence = self.state.evidence(actor.key) if actor else []
+        if actor and actor.self_only_rooms:
+            evidence = [row for row in evidence if row.get("roomId") not in actor.self_only_rooms]
         if evidence:
             # Historical target/evidence only, not a fresh snapshot or a new
             # administrator instruction. No private logs or full inventories.
@@ -1381,6 +1373,8 @@ class DSTCompanion(Star):
                 )
                 if not flags.get(category, False):
                     return False
+                if self.private_panel.configured and not self.notifications.available_sources().get(category):
+                    return False
             except QueryError:
                 return False
         elif not self.allowed(session):
@@ -1391,6 +1385,8 @@ class DSTCompanion(Star):
         # One sending path for queries and notifications. An exception is
         # uncertain and must never trigger a second sender or retry.
         session = group_origin(session)
+        if BINDING_CODE.search(text):
+            return {"suppressed": True}
 
         def unavailable(reason):
             self.notifications.delivery_errors[session] = "通知未发送：" + reason
@@ -1450,6 +1446,7 @@ class DSTCompanion(Star):
                 return unavailable("发送前授权或播报开关已变化")
             actions = getattr(getattr(self, "engine", None), "actions", None)
             if actions and await actions.claim_notice(session, self.action_connection_identity(), related):
+                self.player_self.reminders.schedule(client, session, self_id, text, related)
                 return {"suppressed": True}
             params = {
                 "message": [{"type": "text", "data": {"text": text[:3500]}}],
@@ -1477,6 +1474,7 @@ class DSTCompanion(Star):
         )
         self.state.associate_text((platform_id, self_id, session), text, target, source=source)
         self.notifications.delivery_errors.pop(session, None)
+        self.player_self.reminders.schedule(client, session, self_id, text, related)
         return {"messageId": str(message_id), "selfId": self_id}
 
     async def notify_job(self, actor, text):

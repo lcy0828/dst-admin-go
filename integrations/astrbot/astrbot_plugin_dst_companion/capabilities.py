@@ -176,8 +176,9 @@ def permitted(actor, item, parameters=None):
 
 
 class Directory:
-    def __init__(self, gateway, clock=time.monotonic, version=lambda: 1, receipts=None):
+    def __init__(self, gateway, clock=time.monotonic, version=lambda: 1, receipts=None, scoped=lambda: False):
         self.gateway, self.clock = gateway, clock
+        self.scoped = scoped
         self.version = version
         self.receipts = receipts
         self.unsupported = OrderedDict()

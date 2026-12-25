@@ -116,7 +116,10 @@ def render(pending):
     if pages > 1:
         lines.append("上一页 / 下一页")
     if pending.get("menuHome"):
-        lines.append("直接说：有哪些服、谁在线、查背包 昵称。")
+        examples = {"rooms": "有哪些服", "players": "谁在线", "inventory": "查背包 昵称"}
+        available = [examples[row["kind"]] for row in pending["candidates"] if row["kind"] in examples]
+        if available:
+            lines.append("直接说：" + "、".join(available) + "。")
     else:
         lines.append("回复 游戏管理 返回上级；返回菜单 回到首页。" if pending.get("menuParent") else "回复 返回菜单 回到首页。")
     lines.extend(["找功能：搜索功能 关键词（如 地图、复活、更新）。",

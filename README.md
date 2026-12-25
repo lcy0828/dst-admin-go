@@ -193,6 +193,9 @@ docker compose up -d
 
 ## 继续探索
 
+- [自动维护](docs/automation.md#无人自动更新) · 设置游戏和模组无人更新、停服通知，查看最近执行结果和暂缓原因。
+- [QQ 玩家自助](docs/player-self-service.md) · 游戏内验证身份、私信查背包、申请白名单、订阅开服和维护提醒。
+- [成员与权限](docs/team-permissions.md) · 按房间分工、限制机器人操作、核对操作记录。
 - **AI 控制与排查**：[页面助手与 MCP 接入](docs/ai-assistant.md)
 
 - **开服与维护**：[开服检查与邀请朋友](docs/room-readiness.md) · [游戏服务端安装](docs/game-installation-management.md) · [LuaJIT2 安装](docs/luajit-installation.md) · [工坊网络设置](docs/workshop-network.md) · [游戏与模组分析](docs/mod-diagnostics.md) · [升级与回滚](docs/deployment-and-rollback.md) · [游戏工作台](docs/game-workbench.md) · [玩家活动与采集设置](docs/player-activity.md) · [邮箱与 Webhook 通知](docs/notifications.md)

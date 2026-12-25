@@ -20,6 +20,27 @@ def config():
 
 
 class PrivateConnectionTests(unittest.IsolatedAsyncioTestCase):
+    def test_private_panel_accepts_copied_mcp_views_and_preserves_pagination(self):
+        root = "https://panel.invalid/subpath"
+        for suffix in ("", "/", "/mcp", "/mcp?view=tasks", "/mcp/?view=bot", "/mcp?view=all",
+                       "/mcp?view=legacy", "/mcp?view=compact", "/mcp?pagination=on",
+                       "/mcp?pagination=off&view=tasks", "/mcp?view=bot&pagination=off"):
+            panel = PrivatePanel({**config(), "panel_url": root + suffix})
+            expected = root + "/mcp?view=bot"
+            if "pagination=" in suffix:
+                expected += "&pagination=" + ("off" if "off" in suffix else "on")
+            self.assertEqual(panel._mcp_server_config["url"], expected, suffix)
+        for url in (
+            "https://user@panel.invalid/mcp?view=tasks", "https://panel.invalid:bad/mcp",
+            root + "?view=tasks", root + "/mcp?view=another", root + "/mcp?view=",
+            root + "/mcp?view=tasks#fragment", root + "/mcp?view=tasks&redirect=elsewhere",
+            root + "/mcp?view=tasks&view=bot", root + "/mcp?view=tasks&pagination=yes",
+            root + "/mcp?pagination=off&pagination=off", root + "/mcp?token=example",
+        ):
+            with self.subTest(url=url), self.assertRaises(QueryError) as err:
+                PrivatePanel({**config(), "panel_url": url})._mcp_server_config
+            self.assertEqual(err.exception.code, "PANEL_ADDRESS_INVALID")
+
     async def test_old_panel_without_handshake_remains_usable_as_protocol_one(self):
         async def handler(request):
             value = json.loads(request.content)
@@ -150,6 +171,25 @@ class PanelRefusalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("companion-gateway-v1" in panel.features, negotiated)
                 self.assertIn("task-tools", panel.features)
                 self.assertEqual(panel.full_access, info["profile"] == "panel-manage")
+            await panel.close()
+
+    async def test_room_role_keys_negotiate_scoped_group_access_without_delegation(self):
+        base = {"protocolVersions": [1, 2], "capabilityContractVersions": [1],
+                "features": ["room-role-grants-v1", "companion-gateway-v1"]}
+        for profile in ("game-read", "game-manage", "panel-manage"):
+            info = {**base, "profile": profile, "roomIds": ["room-a"]}
+            panel = PrivatePanel(config())
+            panel.http = httpx.AsyncClient(transport=httpx.MockTransport(handshake(info)))
+            await panel.refresh()
+            self.assertTrue(panel.role_access)
+            self.assertFalse(panel.full_access)
+            self.assertNotIn("companion-gateway-v1", panel.features)
+            info["roomIds"] = []
+            panel.until = 0
+            with self.assertRaises(QueryError):
+                await panel.refresh()
+            self.assertFalse(panel.role_access or panel.full_access)
+            self.assertEqual(panel.features, [])
             await panel.close()
 
     async def test_admission_refusals_are_not_reported_as_a_lost_connection(self):

@@ -5,7 +5,7 @@ import copy
 import time
 
 from .broadcast import timestamp
-from .display import time_text
+from .display import BINDING_CODE, time_text
 from .gateway import QueryError
 from .streams import MCPReadError, resource_request, sse_frames
 
@@ -110,6 +110,8 @@ async def accept_page(engine, room_id, page, *, platform=False, kinds=None):
                 title, body = event.get("title"), event.get("message")
                 if not isinstance(title, str) or not isinstance(body, str) or not title or not body:
                     continue
+                if BINDING_CODE.search(title) or BINDING_CODE.search(body):
+                    continue
                 if category in {"players", "boss", "mods", "alerts"} and age > 600:
                     # Old gameplay facts and old alerts remain queryable in the
                     # panel. They are not broadcast as current game events.
@@ -136,6 +138,9 @@ async def accept_page(engine, room_id, page, *, platform=False, kinds=None):
                     **({"room_name": "管理程序", "room_full_name": "管理程序"} if platform else {}),
                 })
                 related = {"roomId": room_id, "kind": category, "eventKind": event.get("kind", ""), "jobId": event.get("jobId", ""), "status": status}
+                if category == "maintenance":
+                    related.update(eventId=key, action=facts.get("action", ""),
+                                   occurred=timestamp(event.get("occurredAt")))
                 if category in {"players", "boss", "mods", "alerts"}:
                     related["expiresAt"] = timestamp(event.get("occurredAt")) + 600
                 if category in {"players", "boss"} and isinstance(facts.get("playerId"), str) and facts["playerId"].startswith("KU_"):

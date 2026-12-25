@@ -2,8 +2,11 @@
 
 import copy
 import re
+import time
 
+from .capabilities import permitted
 from .configuration import fingerprint
+from .gateway import QueryError
 from .group_permissions import enabled, grants, validate_rules
 from .sessions import group_origin
 
@@ -102,8 +105,8 @@ async def handle(plugin, event, command, argument, reply):
         else:
             if argument == "群角色" and p.private_panel.configured:
                 await p.private_panel.refresh()
-                if not p.private_panel.full_access:
-                    await reply("当前密钥未提供完整面板权限，请维护者更换插件专用密钥。设置未更改。")
+                if not p.private_panel.full_access and not p.private_panel.role_access:
+                    await reply("请维护者使用分配了房间角色的密钥或面板管理密钥。设置未更改。")
                     return True
             candidate = copy.deepcopy(dict(p.config))
             candidate["permission_mode"] = "group" if argument == "群角色" else "legacy"
@@ -133,6 +136,21 @@ async def handle(plugin, event, command, argument, reply):
     if not argument:
         rule, _ = grants(p.config, record, "owner" if role == "maintainer" else role)
         names = {v: k for k, v in ACTION_NAMES.items()}
+        operations = "、".join(names.get(v, v) for v in rule["write"]) or "查询"
+        workbench = {"off": "仅指定操作", "standard": "常用操作", "all": "含危险操作"}[rule["workbench"]]
+        if getattr(getattr(p, "private_panel", None), "role_access", False):
+            actor = p.actor(event)
+            if not actor:
+                await reply("当前房间授权需要刷新，请稍后再查。")
+                return True
+            try:
+                items = await p.directory.items(actor, time.monotonic() + 5, force=True)
+            except (QueryError, TimeoutError):
+                await reply("暂时无法读取面板授权，请稍后再查。")
+                return True
+            operations = "、".join(item["title"] for item in items
+                                   if item["access"] == "write" and permitted(actor, item)) or "仅查询"
+            workbench = "仅限面板和本群同时授权的操作"
         await reply(
             "当前身份："
             + {
@@ -142,9 +160,9 @@ async def handle(plugin, event, command, argument, reply):
                 "maintainer": "机器人维护者",
             }[role]
             + "\n开放操作："
-            + ("、".join(names.get(v, v) for v in rule["write"]) or "查询")
+            + operations
             + "\n工作台："
-            + {"off": "仅指定操作", "standard": "常用操作", "all": "含危险操作"}[rule["workbench"]]
+            + workbench
             + "\n群主可说：给管理员添加所有权限，或 /dst 权限 管理员 重启房间 开/关。"
         )
         return True

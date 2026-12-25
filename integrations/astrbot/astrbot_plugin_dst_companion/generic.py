@@ -47,7 +47,7 @@ def actor_envelope(actor):
     return {"identity": list(actor.key), "profile": actor.role, "rooms": list(actor.rooms),
             "categories": ["*"] if actor.catalog_all else sorted(actor.visibility), "writes": list(actor.write_allowlist),
             "deny": list(actor.disabled_capabilities), "workbench": actor.workbench_mode,
-            "panelWide": actor.role == "panel-manage"}
+            "panelWide": actor.role == "panel-manage", **({"member": True} if actor.member else {})}
 
 
 def encode(value):

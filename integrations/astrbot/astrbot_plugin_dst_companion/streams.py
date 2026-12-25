@@ -70,20 +70,30 @@ async def stateless_read(http, config, name, arguments, allowed):
         raise MCPReadError("Invalid read recovery response") from None
 
 
+def listing_options(query, *, private=False):
+    """Recognized catalog switches only, never credentials or routing hints."""
+    pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+    views = {"compact", "all", "legacy", "bot"}
+    if private:
+        views.add("tasks")  # PrivatePanel rewrites the listing to its fixed bot view.
+    allowed = {"view": views, "pagination": {"on", "off"}}
+    values = dict(pairs)
+    if len(values) != len(pairs) or not all(value in allowed.get(key, ()) for key, value in pairs):
+        raise ValueError("invalid listing options")
+    return values
+
+
 def endpoint_valid(config):
     try:
         url = urlsplit(str(config.get("url", "")))
         # These parameters only select the panel's MCP listing view. Keep the
         # configured URL intact, including AstrBot's pagination compatibility
         # switch; never accept credentials or arbitrary routing parameters.
-        query = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
-        allowed = {"view": {"compact", "all", "legacy", "bot"}, "pagination": {"on", "off"}}
+        listing_options(url.query)
         return (
             url.scheme in {"http", "https"}
             and bool(url.hostname)
             and not (url.username or url.password or url.fragment)
-            and len({key for key, _ in query}) == len(query)
-            and all(value in allowed.get(key, ()) for key, value in query)
             and url.path.rstrip("/").endswith("/mcp")
         )
     except ValueError:

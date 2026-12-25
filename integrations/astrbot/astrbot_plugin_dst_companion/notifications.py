@@ -8,15 +8,22 @@ import time
 import httpx
 
 from .broadcast import BroadcastEngine
+from .chat_stream import (
+    CHAT_STREAM_TOOL,
+    NOTICE_READ_TOOLS,
+    chat_stream_session,
+    supports_chat_stream,
+)
 from .display import REFERENCE_LIMIT, REFERENCE_TTL
-from .chat_stream import CHAT_STREAM_TOOL, NOTICE_READ_TOOLS, chat_stream_session, supports_chat_stream
+from .event_notices import BASE_TOOLS, EVENT_TOOLS, SYSTEM_TOOL, platform_feed
+from .event_notices import room_feed as facts_feed
+from .event_notices import supports as supports_events
 from .gateway import QueryError, unpack
 from .notice_settings import notices_enabled
-from .event_notices import BASE_TOOLS, EVENT_TOOLS, SYSTEM_TOOL, room_feed as facts_feed, platform_feed, supports as supports_events
-
-NOTICE_READ_TOOLS = NOTICE_READ_TOOLS | EVENT_TOOLS
 from .sessions import group_origin
 from .streams import MCPReadError, closed_transport, resource_request, sse_frames, stateless_read
+
+NOTICE_READ_TOOLS = NOTICE_READ_TOOLS | EVENT_TOOLS
 
 
 class Notifications:
@@ -211,6 +218,16 @@ class Notifications:
                 raise QueryError("ROOM_DENIED")
             return unpack(result)
 
+    def available_sources(self):
+        facts = supports_events(self, "api_readRoomNotificationEvents")
+        return {
+            "presence": supports_events(self, "api_streamWorldRuntimeEvents"),
+            "server": supports_events(self, "api_listRoomRuntimeEvents"),
+            "chat": supports_chat_stream(self) or supports_events(self, "api_listRoomChatLogs"),
+            **dict.fromkeys(("maintenance", "season", "updates", "backup", "players", "boss", "mods", "alerts"), facts),
+            "software": supports_events(self, SYSTEM_TOOL),
+        }
+
     async def reconcile(self):
         async with self.lock:
             await self._reconcile()
@@ -253,6 +270,7 @@ class Notifications:
             self.cache.clear()
             self.source = identity
         desired = {}
+        sources = self.available_sources()
         for session, record in subscriptions.items():
             config = p.effective(session)
             rooms = {r["id"]: r["name"] for r in p.catalog.rows if r["id"] in config["rooms"]}
@@ -265,13 +283,6 @@ class Notifications:
             options = {
                 **record.get("notices", {}),
                 "leave_grace_seconds": p.config.get("advanced", {}).get("leaveGrace", 10),
-            }
-            sources = {
-                "presence": supports_events(self, "api_streamWorldRuntimeEvents"),
-                "server": supports_events(self, "api_listRoomRuntimeEvents"),
-                "chat": supports_chat_stream(self) or supports_events(self, "api_listRoomChatLogs"),
-                **{category: supports_events(self, "api_readRoomNotificationEvents") for category in ("maintenance", "season", "updates", "backup", "players", "boss", "mods", "alerts")},
-                "software": supports_events(self, SYSTEM_TOOL),
             }
             missing = [name for name, available in sources.items() if options.get(name, False) and not available]
             known = hasattr(p, "manager")
@@ -516,6 +527,22 @@ class Notifications:
             await asyncio.sleep(delay)
             delay = min(30, delay * 2)
 
+    async def deliver_pending(self):
+        for session, engine in list(self.engines.items()):
+            async with self.lock:
+                if self.engines.get(session) is not engine:
+                    continue
+                # Keep the durable outbox intact while replacing grants.
+                # The next turn checks current authority before sending.
+                panel = getattr(self.plugin, "private_panel", None)
+                if panel and panel.configured and (panel.lock.locked() or self.plugin.catalog.lock.locked()):
+                    continue
+                try:
+                    await engine.deliver_one()
+                    self.start_presence(session, engine)
+                except Exception as error:
+                    self.warn(f"通知处理暂不可用（{type(error).__name__}）")
+
     async def run(self):
         try:
             next_refresh = time.monotonic() + 30
@@ -524,15 +551,7 @@ class Notifications:
                 if time.monotonic() >= next_refresh:
                     await self.reconcile()
                     next_refresh = time.monotonic() + 30
-                for session, engine in list(self.engines.items()):
-                    async with self.lock:
-                        if self.engines.get(session) is not engine:
-                            continue
-                        try:
-                            await engine.deliver_one()
-                            self.start_presence(session, engine)
-                        except Exception as error:
-                            self.warn(f"通知处理暂不可用（{type(error).__name__}）")
+                await self.deliver_pending()
                 # One delivery per group per turn, with a short burst bound.
                 # Presence enrichment runs separately so slow detail reads
                 # cannot hold up already persisted public chat notifications.

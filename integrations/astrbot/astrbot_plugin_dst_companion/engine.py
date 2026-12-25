@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from . import formatters as fmt
 from .capabilities import permitted
-from .commands import allowed, menu_commands
+from .commands import FIXED_CAPABILITIES, allowed, menu_commands
 from .display import room_heading
 from .display import room_label as short_room_label
 from .display import text as display_text
@@ -356,6 +356,12 @@ class Engine:
         return await self.execute(actor, intent, target, frozen=frozen)
 
     async def execute(self, actor, intent, target=None, *, frozen=None):
+        if actor.self_only_rooms and intent.kind in {
+            "profile", "inventory", "activity", "trajectory", "combat", "recent", "network",
+        }:
+            room = intent.room or (target.room if target else "")
+            if room in actor.self_only_rooms or not room and len(actor.self_only_rooms) == len(actor.rooms):
+                return Reply("denied", "本房间已限制个人记录查询。请发送 /dst 玩家自助 查看本人可用的私信查询。")
         if intent.kind != "capability" and not allowed(actor, intent.kind):
             return Reply("denied", ERRORS["PERMISSION_DENIED"])
         if intent.kind in DIRECT_CAPABILITIES and self.directory:
@@ -431,29 +437,22 @@ class Engine:
              "searchTerms": [c.example, *c.phrases]}
             for c in menu_commands(actor)
             if c.kind != "job" or self.actions
+            if not (c.kind == "recent" and actor.self_only_rooms and len(actor.self_only_rooms) == len(actor.rooms))
         ]
-        known = {
-            "room.status",
-            "room.players",
-            "room.network",
-            "player.resolve",
-            "player.inventory",
-            "player.activity",
-            "player.trajectory",
-            "player.combat",
-            "room.mods",
-            "room.backups.settings",
-            "room.backup.create",
-            "room.start",
-            "room.stop",
-            "room.restart",
-            "player.kick",
-        }
+        known = set(FIXED_CAPABILITIES.values())
         note = ""
         if self.directory:
             try:
                 async with asyncio.timeout(min(2, max(0.01, deadline - time.monotonic()))):
                     items = await self.directory.items(actor, deadline)
+                if self.directory.scoped():
+                    # The panel already intersected the role and profile. The
+                    # group policy can narrow the resulting directory further.
+                    granted = {item["id"] for item in items if permitted(actor, item)}
+                    can_track = any(item["access"] == "write" and item["id"] in granted for item in items)
+                    rows = [row for row in rows if row["kind"] == "rooms"
+                            or row["kind"] == "job" and can_track
+                            or FIXED_CAPABILITIES.get(row["kind"]) in granted]
                 for c in items:
                     if c["id"] in known or not permitted(actor, c):
                         continue
@@ -489,6 +488,8 @@ class Engine:
                         }
                     )
             except (QueryError, TimeoutError):
+                if self.directory.scoped():
+                    return Reply("handled_error", "暂时无法读取房间授权，请稍后重新打开菜单。")
                 note = "更多功能暂时没能读取，可稍后重开菜单；常用查询仍可使用。"
         config = self.config(actor)
         if config:
@@ -530,6 +531,8 @@ class Engine:
             if not config or config["mode"] == "mixed"
             else "当前只开启了快捷查询；需要自由提问时，请管理员开启混合模式。"
         )
+        if actor.self_enabled_rooms and not (group or query):
+            guidance = "个人查询：/dst 玩家自助 · 绑定游戏 · 我的背包。\n" + guidance
         if result.choice:
             pending = self.state.choices[actor.key]
             pending.update(title=title, menuHome=not (group or query), menuGuidance=guidance, menuNote=note,

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from .configuration import CATEGORIES, fingerprint
 from .gateway import QueryError
+from .policy import PERSONAL_CAPABILITIES
 from .sessions import group_origin
 
 PLAYER_ACTIONS = ["player.resurrect", "player.give_item", "player.kick"]
@@ -45,6 +46,37 @@ def simple_access(config):
 def enabled(config):
     # Missing field preserves the policy of existing installations.
     return config.get("permission_mode", "legacy") == "group"
+
+
+@dataclass(frozen=True)
+class ReadScope:
+    visibility: frozenset
+    disabled_capabilities: tuple
+    self_queries: tuple
+
+
+def read_scope(settings, rule, *, simple, scoped_tools, self_enabled, self_only):
+    """One policy for live readers and the per-room member view in diagnostics."""
+    visibility = CATEGORIES if simple else frozenset(settings["categories"])
+    disabled = tuple(settings["disabledCapabilities"])
+    if rule is not None:
+        disabled = tuple(sorted(set(disabled) | set(rule["deny"])))
+        if not simple:
+            visibility &= frozenset(rule["read"])
+    if scoped_tools is not None:
+        for tool, capability in (("api_listRoomMods", "room.mods"), ("api_listRoomPlayers", "room.players")):
+            if tool not in scoped_tools and capability not in disabled:
+                disabled += (capability,)
+    # Personal requests remain available by DM when their public equivalents
+    # are hidden. Neither path can override a disabled category or capability.
+    self_queries = tuple(action for action, category, capability in (
+        ("profile", "profile", "player.resolve"), ("inventory", "inventory", "player.inventory"),
+        ("activity", "profile", "player.activity"), ("deaths", "profile", "player.activity"),
+    ) if self_enabled and category in visibility and capability not in disabled)
+    if self_only:
+        visibility -= {"profile", "inventory", "network"}
+        disabled = tuple(sorted(set(disabled) | PERSONAL_CAPABILITIES))
+    return ReadScope(visibility, disabled, self_queries)
 
 
 def validate_rules(value):

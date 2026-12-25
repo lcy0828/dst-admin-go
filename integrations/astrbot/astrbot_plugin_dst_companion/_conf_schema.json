@@ -8,13 +8,13 @@
     "description": "面板地址（推荐，填写后无需另外添加 MCP 连接）",
     "type": "string",
     "default": "",
-    "hint": "例如 https://panel.example；插件内部连接，不向模型暴露原始管理工具。"
+    "hint": "填写面板地址如 https://panel.example，也可直接粘贴面板给出的 /mcp?view=tasks 完整网址。插件专用连接不会向模型暴露原始管理工具。"
   },
   "panel_token": {
-    "description": "面板完整管理密钥（仅插件后台使用）",
+    "description": "面板接入密钥（仅插件后台使用）",
     "type": "string",
     "default": "",
-    "hint": "填写面板签发的完整管理密钥，查询、管理和播报共用。",
+    "hint": "可选指定房间和操作的角色密钥。群内只能使用面板和群角色同时允许的功能。完整接入所有管理、播报和自动发现功能需使用未限定房间的面板管理密钥。",
     "obvious_hint": true
   },
   "permission_mode": {

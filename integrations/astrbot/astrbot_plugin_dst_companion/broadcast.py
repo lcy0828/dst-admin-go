@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from .display import REFERENCE_LIMIT, REFERENCE_TTL, room_label, time_text
+from .display import BINDING_CODE, REFERENCE_LIMIT, REFERENCE_TTL, room_label, time_text
 from .display import text as display_text
 from .message_templates import DEFINITIONS, render_text
 
@@ -688,6 +688,7 @@ class BroadcastEngine:
                 or item.get("_historical") is True
                 or item.get("_truncated") is True
                 or item.get("kind") != "say"
+                or BINDING_CODE.search(str(item.get("content") or ""))
                 or not stamp
                 or not -30 <= self.clock() - stamp <= 120
             ):

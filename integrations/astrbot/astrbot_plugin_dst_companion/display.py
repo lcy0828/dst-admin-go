@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 BEIJING = timezone(timedelta(hours=8))
 REFERENCE_TTL = 7 * 86400
 REFERENCE_LIMIT = 256
+BINDING_CODE = re.compile(r"DSTB-[0-9A-F]{16}", re.IGNORECASE)
 GAME_GLYPHS = re.compile(r"[\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]")
 
 

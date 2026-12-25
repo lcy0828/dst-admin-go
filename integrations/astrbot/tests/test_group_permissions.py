@@ -104,6 +104,58 @@ class GroupAdapterTests(unittest.IsolatedAsyncioTestCase):
         bot.manager.host._check_tool_permission.assert_not_awaited()
         await bot.terminate()
 
+    async def test_room_role_menu_and_dispatch_keep_both_limits(self):
+        from astrbot_plugin_dst_companion.group_setup import handle
+        from test_v41 import Panel, capability
+
+        bot, event = self.companion(), self.event()
+        self.addAsyncCleanup(bot.terminate)
+        bot.config.update(panel_url="https://panel.invalid/mcp", panel_token="dstai_fixture")
+        private = bot.private_panel
+        private.refresh = AsyncMock()
+        private.role_access = True
+        private.full_access = False
+        private.tools = [
+            NS(name=name, annotations=NS(readOnlyHint=name != "api_runBotCapability"))
+            for name in ("api_listBotCapabilities", "api_runBotCapability", "api_listRoomPlayers")
+        ]
+        panel = Panel()
+        panel.items = [
+            capability("room.status"),
+            {**capability("room.players"), "category": "players"},
+            {**capability("player.kick", "write"), "title": "踢出玩家", "nativeTools": ["api_kickRoomPlayer"]},
+            {**capability("room.start", "write"), "title": "启动房间", "nativeTools": ["api_runRoomAction"]},
+        ]
+
+        async def call(name, args, **kwargs):
+            return await panel.transport(name, args, 5, name == "api_runBotCapability")
+
+        private.call_tool = call
+        bot.ensure_enrollment = AsyncMock()
+        await bot.prepare(event)
+        who = bot.actor(event)
+        menu = await bot.engine.handle(who, "菜单", woken=True)
+        self.assertIn("踢出玩家", menu.text)
+        self.assertIn("在线玩家", menu.text)
+        for missing in ("查背包", "玩家背包", "启动房间", "模组列表", "最近动态"):
+            self.assertNotIn(missing, menu.text)
+        reply = AsyncMock()
+        await handle(bot, event, "权限", "", reply)
+        self.assertIn("开放操作：踢出玩家", reply.await_args.args[0])
+        self.assertNotIn("发物品", reply.await_args.args[0])
+        args = {"path": {"roomId": "r1", "capabilityId": "player.kick"},
+                "body": {"parameters": {}}, "requestId": "role-test-01"}
+        await bot.policy.authorize(who, "api_runBotCapability", args)
+        await bot.transport("api_runBotCapability", args, 5, True)
+        self.assertEqual(panel.executions, 1)
+        for name in ("api_kickRoomPlayer", "companion_gateway"):
+            with self.assertRaises(QueryError):
+                await bot.transport(name, args, 5, True)
+        private.role_access = False
+        with self.assertRaises(QueryError):
+            await bot.transport("api_runBotCapability", args, 5, True)
+        self.assertEqual(panel.executions, 1)
+
     async def test_member_cannot_use_write_even_when_service_token_has_all_tools(self):
         bot, event = self.companion(), self.event("member")
         await bot.prepare(event)

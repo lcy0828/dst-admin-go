@@ -2,6 +2,8 @@
 
 官方插件为 **DST Admin 饥荒助手**（技术 ID：`astrbot_plugin_dst_companion`），查询、AI 和事件播报已合并。安装后在目标群发送 `/dst 启用本群`，自动发现房间，无需填写 roomId 或群号。接入方式、权限和升级说明见 [AstrBot 指南](../../docs/astrbot-companion.md)。
 
+从 v0.4.13 起，AstrBot 管理员可在目标群发送 `/dst 接入检查`，查看普通成员查询、玩家自助、播报开关和最近的平台回执。多房间选择、同步范围及隐私说明见[检查本群接入](astrbot_plugin_dst_companion/README.md#检查本群接入)。
+
 构建一个可安装 ZIP：
 
 ```bash

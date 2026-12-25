@@ -227,6 +227,239 @@ class QQPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.bot.catalog.read = AsyncMock(return_value={"items": [{"id": "r1", "name": "1服"}]})
         self.ctx.astrbot_config["admins_id"] = ["123"]
 
+    async def enable_self(self):
+        from astrbot_plugin_dst_companion.configuration import fingerprint
+
+        p = self.bot
+        p.get_kv_data = AsyncMock(return_value={})
+        p.put_kv_data = AsyncMock()
+        p.config.update(panel_url="https://panel.invalid", panel_token="dstai_" + "fixture" * 5)
+        panel = p.private_panel
+        panel.features = ["player-self-v1", "companion-gateway-v1"]
+        panel.self_only_rooms = frozenset({"r1"})
+        panel.self_enabled_rooms = frozenset({"r1"})
+        panel.full_access = True
+        panel.identity = fingerprint(panel._mcp_server_config)
+        panel.refresh = AsyncMock()
+        panel.player_self = AsyncMock()
+        p.enrollment.records["adapter:GroupMessage:789"] = {
+            "enabled": True, "query": True, "source": p.connections.source(), "rooms": ["r1"],
+        }
+        p.catalog.read = AsyncMock(return_value={"items": [{"id": "r1", "name": "测试服"}]})
+        await p.catalog.refresh()
+        return panel.player_self
+
+    async def enable_two_self_rooms(self, default="r1"):
+        api = await self.enable_self()
+        p = self.bot
+        p.config.update(default_room_id=default, room_ids=["r1", "r2"], room_aliases="{}")
+        p.enrollment.records["adapter:GroupMessage:789"]["rooms"] = "all"
+        p.private_panel.self_enabled_rooms = frozenset({"r1", "r2"})
+        p.catalog.read.return_value = {"items": [{"id": "r1", "name": "一服"}, {"id": "r2", "name": "二服"}]}
+        await p.catalog.refresh(force=True)
+        return api
+
+    async def test_self_unlink_never_falls_back_to_default_or_another_pending_prompt(self):
+        api = await self.enable_two_self_rooms()
+        api.side_effect = [{"binding": {"id": "first", "playerName": "甲"}},
+                           {"binding": {"id": "second", "playerName": "乙"}}, {"deleted": True}]
+        await self.dispatch(self.event([C.Plain("/dst 一服 解绑游戏")]))
+        sent = await self.dispatch(self.event([C.Plain("/dst 二服 解绑游戏")]))
+        self.assertIn("二服 确认解绑", sent[0])
+        self.assertNotIn("乙", sent[-1])
+        sent = await self.dispatch(self.event([C.Plain("/dst 确认解绑")]))
+        self.assertIn("房间名", sent[-1])
+        self.assertEqual(api.await_count, 2)
+        await self.dispatch(self.event([C.Plain("/dst 二服 确认解绑")]))
+        self.assertEqual(api.await_args.args[0], "r2")
+        self.assertEqual(api.await_args.args[1]["bindingId"], "second")
+        await self.dispatch(self.event([C.Plain("/dst 确认解绑")]))
+        self.assertEqual(api.await_count, 3)
+        self.assertFalse(self.models)
+
+    async def test_self_cancel_invalidates_only_the_senders_unlink_confirmation(self):
+        api = await self.enable_two_self_rooms()
+        api.return_value = {"binding": {"id": "binding", "playerName": "乙"}}
+        await self.dispatch(self.event([C.Plain("/dst 二服 解绑游戏")]))
+        await self.dispatch(self.event([C.Plain("/dst 取消")], user="321"))
+        api.return_value = {"deleted": True}
+        await self.dispatch(self.event([C.Plain("/dst 确认解绑")]))
+        self.assertEqual(api.await_args.args[0], "r2")
+        self.assertEqual(api.await_args.args[1]["action"], "unlink")
+        api.return_value = {"binding": {"id": "binding", "playerName": "乙"}}
+        for cancel in ("/dst 取消", "取消"):
+            await self.dispatch(self.event([C.Plain("/dst 二服 解绑游戏")]))
+            sent = await self.dispatch(self.event([C.Plain(cancel)]))
+            self.assertIn("已取消", sent[-1])
+            count = api.await_count
+            await self.dispatch(self.event([C.Plain("/dst 二服 确认解绑")]))
+            self.assertEqual(api.await_count, count)
+        self.assertFalse(self.models)
+
+    async def test_self_binding_and_inventory_follow_unique_prompt_without_default(self):
+        from astrbot_plugin_dst_companion.gateway import QueryError
+        api = await self.enable_two_self_rooms(default="")
+        code = "DSTB-" + "B" * 16
+        api.side_effect = [
+            {"code": code}, QueryError("SELF_NO_EVIDENCE"), {"id": "binding", "playerId": "KU_demo"},
+            QueryError("SOURCE_AMBIGUOUS", details={"candidates": [
+                {"sourceId": "a" * 64, "worldId": "Master", "worldName": "Master"},
+                {"sourceId": "b" * 64, "worldId": "Caves", "worldName": "Caves"},
+            ]}), {"source": "save", "status": "complete"},
+        ]
+        sent = await self.dispatch(self.event([C.Plain("/dst 二服 绑定游戏")]))
+        self.assertIn("二服 确认绑定", sent[0])
+        self.assertNotIn(code, str(self.bot.player_self.prompts))
+        await self.dispatch(self.event([C.Plain("/dst 确认绑定")]))
+        await self.dispatch(self.event([C.At(qq="456"), C.Plain("确认绑定")]))
+        sent = await self.dispatch(self.event([C.Plain("/dst 二服 我的背包")]))
+        self.assertIn("二服 我的背包 序号", sent[0])
+        sent = await self.dispatch(self.event([C.Plain("/dst 我的背包 2")]))
+        self.assertIn("存档快照", sent[0])
+        self.assertEqual(api.await_args.args[1]["worldId"], "Caves")
+        self.assertEqual([call.args[0] for call in api.await_args_list], ["r2"] * 5)
+        self.assertFalse(self.models)
+
+    async def test_self_service_binding_route_never_forwards_code_or_falls_back_to_model(self):
+        api = await self.enable_self()
+        secret = "DSTB-" + "A" * 16
+        api.return_value = {"code": secret, "expiresAt": "2026-01-01T00:00:00Z"}
+        event = self.event([C.Plain("/dst 测试服 绑定游戏")], user="321", session="321_789")
+        event.message_obj.group_id = "789"
+        sent = await self.dispatch(event)
+        self.assertEqual(len(sent), 2)
+        self.assertIn(secret, sent[0])
+        self.assertNotIn(secret, sent[-1])
+        self.assertEqual([c.args[0] for c in event.bot.call_action.await_args_list],
+                         ["send_private_msg", "send_group_msg"])
+        self.assertEqual(event.bot.call_action.await_args_list[0].kwargs["user_id"], 321)
+        self.assertEqual(api.await_args.args[:2], ("r1", {
+            "identity": ["adapter", "456", "adapter:GroupMessage:321_789", "321"],
+            "action": "challenge",
+        }))
+        self.assertEqual(len(api.await_args.args[2]), 64)
+        duplicate = self.event([C.Plain("/dst 绑定游戏")], user="321", session="321_789")
+        duplicate.message_obj.group_id = "789"
+        duplicate.message_obj.message_id = event.message_obj.message_id
+        self.assertEqual(await self.dispatch(duplicate), [])
+        self.assertEqual(api.await_count, 1)
+        api.return_value = {"id": "binding", "playerId": "KU_demo", "playerName": "合成角色"}
+        event = self.event([C.At(qq="456"), C.Plain("确认绑定")])
+        sent = await self.dispatch(event)
+        self.assertIn("合成角色", sent[0])
+        self.assertNotIn("合成角色", sent[-1])
+        self.assertEqual(api.await_args.args[1]["action"], "verify")
+        self.assertFalse(self.models or self.other_handlers)
+
+    async def test_self_service_no_leak_on_dm_failure_and_no_weak_unlink(self):
+        api = await self.enable_self()
+        api.return_value = {"code": "DSTB-" + "C"*16}
+        event = self.event([C.At(qq="456"), C.Plain("绑定游戏")])
+        event.bot.call_action.side_effect = [TimeoutError(), {"message_id": "sent"}]
+        await self.dispatch(event)
+        self.assertNotIn("DSTB-", str(event.bot.call_action.await_args))
+        self.assertIn("未能确认私信", str(event.bot.call_action.await_args))
+        api.return_value = {"binding": {"id": "binding-1", "playerName": "角色甲"}}
+        await self.dispatch(self.event([C.Plain("/dst 解绑游戏")]))
+        self.assertEqual(api.await_args.args[1]["action"], "status")
+        await self.dispatch(self.event([C.Plain("/dst 确认解绑")], user="321"))
+        self.assertEqual(api.await_count, 2)
+        api.return_value = {"deleted": True}
+        await self.dispatch(self.event([C.Plain("/dst 确认解绑")]))
+        self.assertEqual(api.await_args.args[1]["bindingId"], "binding-1")
+        self.assertEqual(api.await_args.args[1]["action"], "unlink")
+        await self.dispatch(self.event([C.Plain("/dst 确认解绑")]))
+        self.assertEqual(api.await_count, 3)
+        self.assertFalse(self.models)
+
+    async def test_self_service_private_inventory_selection_is_room_and_sender_bound(self):
+        from astrbot_plugin_dst_companion.gateway import QueryError
+        api = await self.enable_self()
+        api.side_effect = [QueryError("SOURCE_AMBIGUOUS", details={"candidates": [
+            {"sourceId": "a" * 64, "worldId": "Master", "worldName": "Master"},
+            {"sourceId": "b" * 64, "worldId": "Caves", "worldName": "Caves"},
+        ]}), {"source": "save", "status": "complete"}]
+        output = await self.dispatch(self.event([C.At(qq="456"), C.Plain("我的背包")]))
+        self.assertIn("地面", output[0])
+        self.assertNotIn("地面", output[-1])
+        await self.dispatch(self.event([C.Plain("/dst 我的背包 2")], user="321"))
+        self.assertEqual(api.await_count, 1)
+        output = await self.dispatch(self.event([C.Plain("/dst 我的背包 2")]))
+        self.assertEqual(api.await_args.args[1]["sourceId"], "b" * 64)
+        self.assertEqual(api.await_args.args[1]["worldId"], "Caves")
+        self.assertIn("存档快照", output[0])
+        self.assertFalse(self.models)
+
+    async def test_self_service_personal_read_suppressed_on_revocation_and_out_of_range(self):
+        api = await self.enable_self()
+        await self.dispatch(self.event([C.Plain("/dst 我最近31天做了什么")]))
+        api.assert_not_awaited()
+
+        async def revoke(room, body, key):
+            self.bot.enrollment.records["adapter:GroupMessage:789"]["enabled"] = False
+            return {"binding": {"id": "binding"}, "player": {"name": "private-name"}}
+
+        api.side_effect = revoke
+        event = self.event([C.At(qq="456"), C.Plain("我的档案")])
+        self.assertFalse(await self.dispatch(event))
+        api.assert_awaited_once()
+        self.assertFalse(self.models)
+
+    async def test_private_room_member_public_queries_use_scoped_gateway_and_hide_private_menu(self):
+        api = await self.enable_self()
+        operations = []
+
+        async def transport(name, args, timeout, write):
+            self.assertEqual(name, "companion_gateway")
+            self.assertTrue(args["actor"]["member"])
+            operation = args["operationId"]
+            operations.append(operation)
+            payload = {"items": [{"id": "r1", "name": "测试服"}]}
+            if operation == "listRoomPlayers":
+                payload = {"online": 1, "items": [{"id": "KU_demo", "name": "合成角色",
+                           "presenceStatus": "live", "online": True}]}
+            return mcp({"state": "succeeded", "result": {"httpStatus": 200, "data": payload}})
+
+        self.bot.gateway.transport = transport
+        self.bot.directory.items = AsyncMock(return_value=[])
+        output = await self.dispatch(self.event([C.At(qq="456"), C.Plain("菜单")]))
+        self.assertIn("玩家自助", output[-1])
+        self.assertNotIn("查背包 昵称", output[-1])
+        output = await self.dispatch(self.event([C.At(qq="456"), C.Plain("查背包 合成角色")]))
+        self.assertIn("本人", output[-1])
+        self.assertEqual(operations, [])
+        output = await self.dispatch(self.event([C.At(qq="456"), C.Plain("谁在线")]))
+        self.assertIn("合成角色", output[-1])
+        self.assertEqual(operations, ["listRooms", "listRoomPlayers"])
+        self.assertFalse(self.models)
+        api.assert_not_awaited()
+
+    async def test_private_queries_do_not_fall_back_after_failed_handshake_or_role_change(self):
+        from astrbot_plugin_dst_companion.gateway import QueryError
+        api = await self.enable_self()
+        panel = self.bot.private_panel
+        panel.refresh.side_effect = QueryError("PANEL_DISCONNECTED")
+        event = self.event([C.At(qq="456"), C.Plain("我的背包")])
+        result = await self.dispatch(event)
+        self.assertIn("暂不可用", result[-1])
+        self.assertEqual(self.panel.calls, [])
+        api.assert_not_awaited()
+        panel.refresh.side_effect = None
+        self.bot.config.update(permission_mode="group", access_policy="simple")
+        event = self.event([C.At(qq="456"), C.Plain("查背包 合成角色")])
+        event.bot.call_action.return_value = {"group_id": 789, "user_id": 123, "role": "admin"}
+        await self.bot.prepare(event)
+        previous = self.bot.actor(event)
+        self.assertFalse(previous.self_only_rooms)
+        event.bot.call_action.return_value = {"group_id": 789, "user_id": 123, "role": "member"}
+        result = await self.dispatch(event)
+        current = self.bot.actor(event)
+        self.assertIn("本人", result[-1])
+        self.assertNotEqual(previous.read_projection, current.read_projection)
+        self.assertEqual(current.self_only_rooms, ("r1",))
+        self.assertEqual(self.panel.calls, [])
+        self.assertFalse(self.models)
+
     async def test_player_notice_quote_routes_reads_and_actions_without_model(self):
         from test_workbench import recipe
 
@@ -371,6 +604,32 @@ class QQPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.models, [])
         self.assertEqual(self.other_handlers, [])
         self.bot.enrollment.save.assert_awaited()
+
+    async def test_manual_check_claims_prefix_and_admin_mentions_even_when_disconnected(self):
+        self.automatic_setup()
+        self.ctx.astrbot_config["plugin_set"] = [self.companion_module]
+        await self.dispatch(self.event([C.Plain("/dst 启用本群")]))
+        self.bot.enrollment.save.reset_mock()
+        self.bot.notifications.reconcile.reset_mock()
+        self.bot.catalog.read = AsyncMock(side_effect=TimeoutError("internal detail"))
+        for parts in (
+            [C.Plain("/dst 接入检查")],
+            [C.Plain("/dst 自助检查")],
+            [C.At(qq="456"), C.Plain("自检")],
+            [C.At(qq="456"), C.Plain("机器人自检")],
+        ):
+            output = await self.dispatch(self.event(parts))
+            self.assertEqual(len(output), 1)
+            self.assertIn("无法确认面板连接", output[0])
+            self.assertNotIn("internal detail", output[0])
+        self.bot.catalog.read.reset_mock()
+        denied = await self.dispatch(self.event([C.Plain("/dst 接入检查")], user="124"))
+        self.assertIn("仅允许 AstrBot 管理员", denied[0])
+        self.bot.catalog.read.assert_not_awaited()
+        self.bot.enrollment.save.assert_not_awaited()
+        self.bot.notifications.reconcile.assert_not_awaited()
+        self.assertEqual(self.models, [])
+        self.assertEqual(self.other_handlers, [])
 
     async def test_isolated_group_member_can_query_named_inventory_without_model(self):
         self.automatic_setup()

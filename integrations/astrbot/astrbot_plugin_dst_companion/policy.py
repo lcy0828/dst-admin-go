@@ -2,6 +2,25 @@ from dataclasses import dataclass, field
 
 from .gateway import QueryError
 
+PERSONAL_READS = frozenset({
+    "api_resolveRoomPlayer", "api_getRoomPlayer", "api_getRoomPlayerInventory",
+    "api_listRoomPlayerActivity", "api_getRoomPlayerTrajectory", "api_getRoomPlayerCombat",
+    "api_listRoomRecentEvents", "api_listRoomChatLogs", "api_readRoomNotificationEvents",
+})
+PERSONAL_CAPABILITIES = frozenset({
+    "player.resolve", "player.profile", "player.inventory", "player.activity", "player.deaths",
+    "player.trajectory", "player.combat",
+})
+
+def personal_capability(item):
+    # The privileged MCP capability adapter returns more fields than the
+    # delegated online roster. Only the scoped gateway may serve that roster.
+    return (item.get("id") in PERSONAL_CAPABILITIES
+            or item.get("id") in {"room.players", "room.network", "world.online_players", "world.player_modes"}
+            or bool(PERSONAL_READS.intersection(item["nativeTools"]))
+            or "api_listRoomPlayers" in item["nativeTools"])
+
+
 READS = frozenset(
     {
         "api_listRoomRecentEvents",
@@ -57,6 +76,10 @@ class Actor:
     workbench_mode: str = "off"
     group_role: str = ""
     catalog_all: bool = False
+    self_only_rooms: tuple = ()
+    self_enabled_rooms: tuple = ()
+    self_queries: tuple = ()
+    member: bool = False
 
     def may_write(self, capability):
         """Administrators run every write under the simple policy ("*")."""
@@ -77,6 +100,7 @@ class Actor:
             self.group_role,
             self.catalog_all,
             tuple(sorted(self.disabled_capabilities)),
+            self.self_only_rooms, self.self_enabled_rooms, self.self_queries, self.member,
         )
 
     @property
@@ -92,6 +116,7 @@ class Actor:
             self.group_role,
             self.catalog_all,
             tuple(sorted(self.disabled_capabilities)),
+            self.self_only_rooms, self.self_enabled_rooms, self.self_queries, self.member,
         )
 
 
@@ -135,6 +160,14 @@ class Policy:
                 raise QueryError("ROOM_DENIED")
         if room and room not in actor.rooms:
             raise QueryError("ROOM_DENIED")
+        protected = actor.self_only_rooms and (not room or room in actor.self_only_rooms)
+        if protected and name in PERSONAL_READS:
+            raise QueryError("PERMISSION_DENIED")
+        if protected and name == "api_listRoomPlayers":
+            query = args.get("query") or {}
+            if (query.get("status") != "online" or query.get("includeAccessLists") is not False
+                    or query.get("scope", "current") != "current" or query.get("query")):
+                raise QueryError("PERMISSION_DENIED")
         if name in {"api_queryBotCapability", "api_runBotCapability"}:
             from .capabilities import permitted
 
@@ -145,6 +178,7 @@ class Policy:
             )
             if (
                 not item
+                or protected and name == "api_queryBotCapability" and personal_capability(item)
                 or not permitted(actor, item, args.get("body", {}).get("parameters") if name=="api_runBotCapability" else None)
                 or (name == "api_runBotCapability") != (item["access"] == "write")
             ):
@@ -164,7 +198,8 @@ class Policy:
     async def authorize_receipt(self, actor, item):
         from .capabilities import permitted
 
-        if not permitted(actor, item):
+        if (not permitted(actor, item) or actor.self_only_rooms and item.get("access") == "read"
+                and personal_capability(item)):
             raise QueryError("PERMISSION_DENIED")
         for tool in ["api_getBotCapabilityResult", *item["nativeTools"]]:
             if not await self.native(actor, tool):

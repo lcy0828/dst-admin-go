@@ -6,6 +6,7 @@ from .configuration import fingerprint
 from .event_notices import BASE_TOOLS
 from .formatters import safe
 from .gateway import QueryError
+from .integration_check import CHECK_COMMANDS, IntegrationCheck, self_service
 from .notice_settings import (
     default_notices,
     notice_choices,
@@ -19,21 +20,27 @@ from .sessions import group_origin
 class Setup:
     def __init__(self, plugin):
         self.plugin = plugin
+        self.check = IntegrationCheck(plugin)
 
     async def handle(self, event):
         p = self.plugin
         parts = p.input_unscoped(event)
         from .group_setup import permission_request
 
-        if not parts and p.config.get("enabled", False) and p.allowed(str(event.unified_msg_origin)):
+        session = str(event.unified_msg_origin)
+        if (not parts and p.config.get("enabled", False)
+                and (group_origin(session) in p.enrollment.records or p.allowed(session))):
             try:
                 addressed = p.input(event)
             except (QueryError, ValueError, TypeError, KeyError):
                 addressed = None
             if addressed and addressed[1] and not addressed[3]:
-                request = permission_request(addressed[0])
-                if request:
-                    parts = "权限 " + request
+                if addressed[0] in CHECK_COMMANDS:
+                    parts = addressed[0]
+                elif p.allowed(session):
+                    request = permission_request(addressed[0])
+                    if request:
+                        parts = "权限 " + request
         if not parts:
             return False
         request = permission_request(parts)
@@ -44,6 +51,7 @@ class Setup:
         argument = tokens[1].strip() if len(tokens) > 1 else ""
         command = {"启动本群": "启用本群"}.get(command, command)
         if command not in {
+            *CHECK_COMMANDS,
             "帮助",
             "模板",
             "启用本群",
@@ -60,6 +68,11 @@ class Setup:
         }:
             return False
         event.stop_event()  # Claim before any asynchronous read or persistence.
+        if command in CHECK_COMMANDS and p.state.duplicate(
+            (str(event.get_platform_id()), str(event.message_obj.self_id), session, str(event.get_sender_id())),
+            event.message_obj.message_id,
+        ):
+            return True
         key = p.claim_request(None, event)
         p.state.begin(key)
         from astrbot.api.event import MessageChain
@@ -72,6 +85,9 @@ class Setup:
             except Exception:
                 p.logger.warning("设置回复投递未确认，未重发；可用 /dst 设置 核对保存结果。")
 
+        if command in CHECK_COMMANDS:
+            await reply(await self.check.run(event, key, argument, sync=command != "配置预览"))
+            return True
         if command in {"检查插件更新", "安装插件更新", "取消插件下载", "插件更新状态", "恢复上一版插件"}:
             await p.updates.handle(event, command, reply)
             return True
@@ -80,9 +96,11 @@ class Setup:
                 "DST 助手设置（由插件直接处理，不调用模型）\n"
                 "管理员在本群发送：\n/dst 启用本群\n"
                 "/dst 启用本群 聊天播报 开（也支持“启动本群”）\n"
+                "/dst 接入检查 [房间名] · 查看本群查询、玩家自助和播报，向支持的面板同步检查摘要\n"
                 "/dst 设置 · /dst 模板 · /dst 聊天播报 开/关 · /dst 禁用本群\n"
                 "/dst 通知预设 玩家群/管理群 · /dst 通知 季节变化 开/关\n"
                 "启用后可 @机器人 发送 菜单、有哪些服、1服信息、查背包 昵称。\n"
+                "房间开启玩家自助后，发送 /dst 玩家自助 查看绑定和私信查询方式。\n"
                 "其他问题直接 @机器人说即可，助手会自动理解并选择可用功能。\n"
                 "只有插件确认保存后才算启用；模型回复不能作为设置生效依据。"
             )
@@ -276,14 +294,15 @@ class Setup:
                 else ("\n你的游戏管理：按本群身份与操作权限开放，可用 /dst 权限 查看。" if group_mode
                       else "\n你的游戏管理：未授权（需管理连接、管理员映射与固定操作授权同时就绪）")
             )
-            names = [r["name"] for r in rooms if r["id"] in effective["rooms"]]
-            notice = (
-                p.notifications.delivery_errors.get(
-                    session, p.notifications.session_errors.get(session, p.notifications.status)
-                )
-                if p.connections.broadcast(BASE_TOOLS)
-                else "暂不可用：当前同源 MCP 未提供播报读取权限，查询可正常使用"
-            )
+            visible = [r for r in rooms if r["id"] in effective["rooms"]]
+            names = [r["name"] for r in visible]
+            hub = p.notifications
+            notice = "暂不可用，当前连接未提供播报读取权限"
+            if p.connections.broadcast(BASE_TOOLS):
+                notice = hub.delivery_errors.get(session) or hub.session_errors.get(session)
+                if not notice:
+                    active = session in hub.engines and hub.source == p.connection_identity()
+                    notice = "本群播报已启动" if active else "本群播报等待启动"
             await reply(
                 ("已启用本群。" if command == "启用本群" else "本群设置：")
                 + "\n房间："
@@ -302,7 +321,9 @@ class Setup:
                     else ""
                 )
                 + ("\n当前播报已暂停；/dst 播报 开 恢复发送。" if not record.get("noticeEnabled", True) else "")
-                + "\n已开放常用只读查询（含玩家和背包）；管理仍需单独授权。\n可用：/dst 订阅房间 名称 · /dst 播报 开/关 · /dst 聊天播报 开/关 · /dst 禁用本群"
+                + "\n查询范围由面板和本群权限决定。"
+                + self_service(p.private_panel, [r["id"] for r in visible])
+                + "\n可用：/dst 接入检查 · /dst 订阅房间 名称 · /dst 播报 开/关 · /dst 聊天播报 开/关 · /dst 禁用本群"
             )
         except QueryError as error:
             if error.code == "MCP_SELECTION_REQUIRED":

@@ -82,6 +82,56 @@ def player_line(p, *, compact=False):
     return f"{safe(p.get('name'))} · {CHARACTERS.get(prefab.lower(), safe(prefab or '角色未知'))} · {location}"
 
 
+def personal_profile(player):
+    """Show only observed attributes. Offline or stale values are historical."""
+    fields = player.get("fields") or {}
+    live = player.get("presenceStatus") == "live" and player.get("online") is True
+    lines = ["👤 " + player_line(player)]
+    if not live and player.get("worldConfirmed") and player.get("worldName"):
+        lines[0] += " · 上次在" + world_name(player["worldName"])
+    fresh, previous = [], []
+
+    def state(key):
+        return (fields.get(key) or {}).get("status")
+
+    def observed(key):
+        value = player.get(key)
+        if type(value) in (int, float) and math.isfinite(value) and state(key) != "unavailable":
+            return value
+        return None
+
+    def number(value):
+        return f"{value:.1f}".rstrip("0").rstrip(".")
+
+    def add(key, value):
+        (fresh if live and state(key) == "live" else previous).append(value)
+
+    age = observed("age")
+    # Go's zero-value age is also sent when no observation has ever been made.
+    if type(age) is int and (age > 0 or age == 0 and state("age") in {"live", "stale"}):
+        add("age", f"已游玩 {age} 天")
+    for key, label in (("health", "生命"), ("hunger", "饱食"), ("sanity", "精神")):
+        value, maximum = observed(key), observed(key + "Max")
+        if value is not None:
+            text = number(value)
+            if maximum is not None and maximum > 0 and state(key) == state(key + "Max"):
+                text += "/" + number(maximum)
+            add(key, label + " " + text)
+        else:
+            percent = observed(key + "Percent")
+            if percent is not None:
+                add(key + "Percent", label + " " + number(percent) + "%")
+    if fresh:
+        lines.append(" · ".join(fresh))
+    if previous:
+        lines.append("上次记录 · " + " · ".join(previous))
+    for stamp in (player.get("presenceObservedAt"), player.get("lastSeenAt")):
+        if local_time(stamp):
+            lines.append("🕒 最近采样 " + time_text(stamp, year=True) + "（北京时间）")
+            break
+    return "\n".join(lines)
+
+
 def players(data, maximum=None, *, limit=10):
     rows = data.get("items", [])
     online = [p for p in rows if p.get("online") and p.get("presenceStatus") == "live"]
@@ -118,10 +168,11 @@ def network(rows):
     )
 
 
-def activity(data, player, hours, *, view="activity", worlds=None):
-    scope = safe(player) if player else "全员"
-    title = {"activity": "活动", "trajectory": "移动轨迹", "combat": "战斗记录"}[view]
-    lines = [f"📋 {scope}{title} · 最近 {hours:g} 小时"]
+def activity(data, player, hours, *, view="activity", worlds=None, personal=False):
+    scope = "我的" if personal else (safe(player) if player else "全员")
+    title = {"activity": "活动", "deaths": "死亡记录", "trajectory": "移动轨迹", "combat": "战斗记录"}[view]
+    period = f"{hours // 24} 天" if personal else f"{hours:g} 小时"
+    lines = [f"📋 {scope}{title} · 最近 {period}"]
     labels = {"position": "位置采样", "player.joined": "进入游戏", "player.left": "离开游戏",
               "player.death": "死亡", "player.respawned": "复活", "action.pickup": "拾取",
               "action.drop": "丢弃", "action.harvest": "采集", "action.eat": "进食",
@@ -142,7 +193,7 @@ def activity(data, player, hours, *, view="activity", worlds=None):
         if not world and row.get("worldId") in {"Master", "Caves"}:
             world = row["worldId"]
         parts = [time_text(row.get("occurredAt") or row.get("lastAt")),
-                 safe(row.get("name") or player or row.get("userId") or "采集记录"),
+                 "" if personal else safe(row.get("name") or player or row.get("userId") or "采集记录"),
                  world_name(world) if world else "世界名称未确认"]
         if view == "combat":
             direction = {"incoming": "受到攻击", "outgoing": "攻击"}.get(row.get("direction"), "方向未确认")
@@ -153,7 +204,7 @@ def activity(data, player, hours, *, view="activity", worlds=None):
                 value = row.get(field)
                 if type(value) is int:
                     parts.append(f"{label} {value}")
-        elif view == "activity":
+        elif view in {"activity", "deaths"}:
             parts.append(labels.get(kind, safe(kind)))
         prefab = fields.get("targetPrefab")
         if prefab:
@@ -171,12 +222,15 @@ def activity(data, player, hours, *, view="activity", worlds=None):
         lines.append(line)
         shown += 1
     if not rows:
-        lines.append("该时间范围没有已采集的记录；不代表玩家没有活动。")
+        lines.append("这段时间没有已保存的记录。" if personal else "该时间范围没有已采集的记录；不代表玩家没有活动。")
     if data.get("hasMore") or data.get("truncated") or shown < len(rows):
-        lines.append(f"本次展示 {shown} 条，结果未完整展开；可缩小时间范围或到面板查看。")
+        lines.append(f"还有更早的记录，本次显示最近 {shown} 条。" if personal
+                     else f"本次展示 {shown} 条，结果未完整展开；可缩小时间范围或到面板查看。")
     if any(isinstance(c, dict) and not c.get("complete", False) for c in data.get("coverage", []) or []):
-        lines.append("⚠️ 所选范围存在采集缺口，这些记录不能代表完整活动。")
-    lines.append("离线玩家可查询已保存的活动；仅覆盖启用采集后的记录。")
+        lines.append("⚠️ 部分时段的记录可能不完整。" if personal
+                     else "⚠️ 所选范围存在采集缺口，这些记录不能代表完整活动。")
+    if not personal:
+        lines.append("离线玩家可查询已保存的活动；仅覆盖启用采集后的记录。")
     if view == "trajectory":
         lines.append("以上为采样坐标；不会把跨世界、运行实例变化或采集缺口连成连续路线。")
     return "\n".join(lines)

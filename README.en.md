@@ -193,6 +193,9 @@ For remote machines running native game processes, use the native Agent package.
 
 ## Explore further
 
+- [Automatic maintenance](docs/automation.en.md#unattended-updates) · Set up unattended game and mod updates, shutdown notices and review recent outcomes.
+- [QQ player self-service](docs/player-self-service.en.md) · Verify in game, check private inventories, apply for whitelist access and subscribe to alerts.
+- [Members and permissions](docs/team-permissions.en.md) · Assign rooms, limit bot actions and review operation history.
 - **AI control and troubleshooting**: [Browser assistant and MCP](docs/ai-assistant.en.md)
 
 - **Mod management** · [Restore settings, share presets and upload mod files](docs/mod-management.en.md) · [Check for conflicts on a copy](docs/mod-diagnostics.en.md)

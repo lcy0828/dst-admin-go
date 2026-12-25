@@ -7,6 +7,25 @@ neither configuration nor model output can register another operation here.
 from dataclasses import dataclass
 
 
+FIXED_CAPABILITIES = {
+    "status": "room.status",
+    "players": "room.players",
+    "profile": "player.resolve",
+    "network": "room.network",
+    "inventory": "player.inventory",
+    "activity": "player.activity",
+    "trajectory": "player.trajectory",
+    "combat": "player.combat",
+    "mods": "room.mods",
+    "backups": "room.backups.settings",
+    "backup": "room.backup.create",
+    "start": "room.start",
+    "stop": "room.stop",
+    "restart": "room.restart",
+    "kick": "player.kick",
+}
+
+
 @dataclass(frozen=True)
 class Command:
     kind: str
@@ -18,36 +37,13 @@ class Command:
     player_required: bool = False
 
     def available(self, actor):
-        ids = {
-            "status": "room.status",
-            "players": "room.players",
-            "profile": "player.resolve",
-            "network": "room.network",
-            "inventory": "player.inventory",
-            "activity": "player.activity",
-            "trajectory": "player.trajectory",
-            "combat": "player.combat",
-            "mods": "room.mods",
-            "backups": "room.backups.settings",
-            "backup": "room.backup.create",
-            "start": "room.start",
-            "stop": "room.stop",
-            "restart": "room.restart",
-            "kick": "player.kick",
-        }
-        if ids.get(self.kind) in actor.disabled_capabilities:
+        if FIXED_CAPABILITIES.get(self.kind) in actor.disabled_capabilities:
             return False
         if self.management:
             if actor.role not in {"game-manage", "panel-manage"}:
                 return False
-            writes = {
-                "backup": "room.backup.create",
-                "start": "room.start",
-                "stop": "room.stop",
-                "restart": "room.restart",
-                "kick": "player.kick",
-            }
-            return self.kind not in writes or actor.may_write(writes[self.kind])
+            capability = FIXED_CAPABILITIES.get(self.kind)
+            return self.kind in {"backups", "job", "stop_tracking"} or actor.may_write(capability)
         return (self.visibility or self.kind) in actor.visibility
 
 
