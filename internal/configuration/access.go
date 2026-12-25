@@ -64,6 +64,59 @@ func (s *Service) AccessListsContext(ctx context.Context, roomID string) (Access
 	return document.values, nil
 }
 
+// ConsistentAccessListsContext is for approvals that must establish whether
+// a previous write reached every applied placement. Unlike the panel editor,
+// it must never infer the state of a remote shard from the Master's copy.
+func (s *Service) ConsistentAccessListsContext(ctx context.Context, roomID string) (AccessLists, error) {
+	if s.reader == nil {
+		if s.publisher != nil {
+			return AccessLists{}, ErrInvalidConfiguration
+		}
+		return s.AccessListsContext(ctx, roomID)
+	}
+	if _, err := s.managedRoom(roomID); err != nil {
+		return AccessLists{}, err
+	}
+	worlds, err := s.rooms.(roomWorldCatalog).Worlds(roomID)
+	if err != nil {
+		return AccessLists{}, err
+	}
+	if len(worlds) == 0 {
+		return AccessLists{}, rooms.ErrWorldNotFound
+	}
+	var lists AccessLists
+	haveMaster := false
+	for i, world := range worlds {
+		if err := ctx.Err(); err != nil {
+			return AccessLists{}, err
+		}
+		if world.ID == "" {
+			return AccessLists{}, rooms.ErrWorldNotFound
+		}
+		snapshot, err := s.readRuntimeConfiguration(ctx, roomID, world.ID, string(PublicationShared))
+		if err != nil {
+			return AccessLists{}, err
+		}
+		target := snapshot.Target
+		if !snapshot.Result.Complete || target.TargetID == "" || target.RoomID != "" && target.RoomID != roomID || target.WorldID != "" && target.WorldID != world.ID {
+			return AccessLists{}, ErrInvalidConfiguration
+		}
+		doc, err := loadAccessSnapshot(snapshot.Result.Files)
+		if err != nil {
+			return AccessLists{}, err
+		}
+		// Compare the normalized sets, not file ordering, BOMs or line
+		// endings. Preserve the Master's byte revision for ApplyAccess.
+		if i > 0 && len(accessChanges(lists, doc.values)) != 0 {
+			return AccessLists{}, ErrRevisionConflict
+		}
+		if i == 0 || world.IsMaster && !haveMaster {
+			lists, haveMaster = doc.values, world.IsMaster
+		}
+	}
+	return lists, nil
+}
+
 func (s *Service) PreviewAccess(roomID string, request AccessUpdateRequest) (Preview, error) {
 	return s.PreviewAccessContext(context.Background(), roomID, request)
 }

@@ -205,7 +205,7 @@ func (c *Catalog) roomFromName(directoryName string) (Room, error) {
 		return Room{}, err
 	}
 	clusterPath := filepath.Join(roomPath, "cluster.ini")
-	config, err := ini.Load(clusterPath)
+	config, err := worldidentity.ReadClusterSummary(clusterPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Room{}, ErrInvalidRoom
@@ -226,7 +226,10 @@ func (c *Catalog) roomFromName(directoryName string) (Room, error) {
 	if err != nil {
 		return Room{}, err
 	}
-	name := strings.TrimSpace(config.Section("NETWORK").Key("cluster_name").String())
+	name, mode := config.Name, config.GameMode
+	if mode == "" {
+		mode = "survival"
+	}
 	if name == "" {
 		name = directoryName
 	}
@@ -234,11 +237,11 @@ func (c *Catalog) roomFromName(directoryName string) (Room, error) {
 		ID:                roomID,
 		DirectoryName:     directoryName,
 		Name:              name,
-		Description:       strings.TrimSpace(config.Section("NETWORK").Key("cluster_description").String()),
-		GameMode:          config.Section("GAMEPLAY").Key("game_mode").MustString("survival"),
-		MaxPlayers:        config.Section("GAMEPLAY").Key("max_players").MustInt(6),
-		PvP:               config.Section("GAMEPLAY").Key("pvp").MustBool(false),
-		PasswordProtected: config.Section("NETWORK").Key("cluster_password").String() != "",
+		Description:       config.Description,
+		GameMode:          mode,
+		MaxPlayers:        config.MaxPlayers,
+		PvP:               config.PvP,
+		PasswordProtected: config.PasswordProtected,
 		Managed:           true,
 		WorldCount:        len(worlds),
 		UpdatedAt:         info.ModTime(),

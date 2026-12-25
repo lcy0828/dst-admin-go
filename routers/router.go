@@ -53,10 +53,12 @@ import (
 	"dont/internal/modupdates"
 	"dont/internal/notifications"
 	"dont/internal/operationlease"
+	"dont/internal/operationlog"
 	"dont/internal/performance"
 	"dont/internal/placementmigration"
 	"dont/internal/playeractivity"
 	playerapi "dont/internal/players"
+	"dont/internal/playerself"
 	"dont/internal/roomcheck"
 	"dont/internal/roomprotection"
 	"dont/internal/roomprovision"
@@ -88,6 +90,7 @@ import (
 	legacyserver "dont/server"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jinzhu/gorm"
 )
 
 var testAdapterEnvironmentVariables = []string{
@@ -182,7 +185,53 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	if err != nil {
 		return nil, err
 	}
-	roomStore.RemoveRoomShare = shareStore.Remove
+	aiStore := aicontrol.NewStore(models.DB(), tablePrefix, filepath.Join(filepath.Dir(config.ConfigPath), "ai"))
+	if err := aiStore.Migrate(); err != nil {
+		return nil, err
+	}
+	operationLog, err := operationlog.New(models.DB(), tablePrefix)
+	if err != nil {
+		return nil, err
+	}
+	selfService, err := playerself.New(models.DB(), tablePrefix, nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	gameNotificationStore := gamenotifications.NewStore(models.DB(), tablePrefix)
+	if err := gameNotificationStore.Migrate(); err != nil {
+		return nil, err
+	}
+	modUpdateStore := modupdates.NewStore(models.DB(), tablePrefix)
+	if err := modUpdateStore.Migrate(); err != nil {
+		return nil, err
+	}
+	automationStore := automation.NewStore(models.DB(), tablePrefix)
+	if err := automationStore.Migrate(); err != nil {
+		return nil, err
+	}
+	roomStore.RemoveRoomShare = func(tx *gorm.DB, roomID string) error {
+		if err := shareStore.Remove(tx, roomID); err != nil {
+			return err
+		}
+		if err := authService.RemoveRoomGrants(tx, roomID); err != nil {
+			return err
+		}
+		if err := aiStore.RemoveRoomGrants(tx, roomID); err != nil {
+			return err
+		}
+		// A newly created directory can reuse a previous room ID. Do not
+		// transfer unattended jobs or a disabled shutdown notice to it.
+		if err := automationStore.RemoveRoomSchedules(tx, roomID); err != nil {
+			return err
+		}
+		if err := modUpdateStore.RemoveRoom(tx, roomID); err != nil {
+			return err
+		}
+		if err := gameNotificationStore.RemovePolicy(tx, roomID); err != nil {
+			return err
+		}
+		return selfService.RemoveRoom(tx, roomID)
+	}
 	if err := roomStore.Migrate(); err != nil {
 		return nil, err
 	}
@@ -792,10 +841,6 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	if err := shardOperations.ConfigureRuntime(topologyService, runtimeDriverRouter, operationLeaseService); err != nil {
 		return nil, err
 	}
-	gameNotificationStore := gamenotifications.NewStore(models.DB(), tablePrefix)
-	if err := gameNotificationStore.Migrate(); err != nil {
-		return nil, err
-	}
 	if err := gameNotificationStore.RecoverInterrupted(); err != nil {
 		return nil, fmt.Errorf("recover interrupted game notifications: %w", err)
 	}
@@ -1215,10 +1260,6 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		}
 		return a + "/" + b, nil
 	})
-	modUpdateStore := modupdates.NewStore(models.DB(), tablePrefix)
-	if err := modUpdateStore.Migrate(); err != nil {
-		return nil, err
-	}
 	modRestarter := modupdates.NewWorldRestarter(roomService, shardOperations)
 	modRestarter.ConfigureHistory(modControlService)
 	modUpdateService, err := modupdates.NewService(modUpdateStore, roomService, modControlService, modControlService, modRestarter, playerService, jobService)
@@ -1312,10 +1353,6 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		hooks.workers = append(hooks.workers, performanceService.Run)
 	}
 	worldStateHandler := httpapi.NewWorldStateHandler(worldStateService)
-	automationStore := automation.NewStore(models.DB(), tablePrefix)
-	if err := automationStore.Migrate(); err != nil {
-		return nil, err
-	}
 	backupExecutor := automation.BackupRouter{BackupExecutor: backupService, Distributed: distributedBackupService}
 	automationExecutor, err := automation.NewDomainExecutor(shardOperations, backupExecutor, commandService, playerService, structuredLogService, worldStateService, runtimeAuditService)
 	if err != nil {
@@ -1378,10 +1415,6 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 			}
 		}
 	}, func(roomID string) {
-		if cleanupErr := automationService.DeleteRoomTasks(roomID); cleanupErr != nil {
-			log.Printf("[RoomLifecycle] finalize automation room=%s: %v", roomID, cleanupErr)
-			return
-		}
 		if backgroundEnabled {
 			if reloadErr := automationScheduler.Reload(); reloadErr != nil {
 				log.Printf("[RoomLifecycle] reload automation after unmanaging room=%s: %v", roomID, reloadErr)
@@ -1550,6 +1583,9 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 	if err != nil {
 		return nil, err
 	}
+	selfService.ConfigureSources(checkChat, configurationService, roomService)
+	selfHandler := &httpapi.PlayerSelfHandler{Service: selfService, Connections: aiStore, Rooms: roomService, Players: playerService, Activity: activityService, Member: deploymentProfile.MemberEnabled}
+	roomService.AddRoomResetLifecycle(selfHandler.ForgetCheck)
 	invitations := roomcheck.NewInvitations(roomService, checkChat)
 	shares := roomshare.New(shareStore, filepath.Join(filepath.Dir(config.ConfigPath), "room-shares"), roomService, distributedRuntimeBridge, configurationService)
 	roomService.AddRoomResetLifecycle(shares.ForgetRoom)
@@ -1658,10 +1694,6 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		return nil, err
 	}
 	worldMapHandler := httpapi.NewWorldMapHandler(worldMapService, jobService)
-	aiStore := aicontrol.NewStore(models.DB(), tablePrefix, filepath.Join(filepath.Dir(config.ConfigPath), "ai"))
-	if err := aiStore.Migrate(); err != nil {
-		return nil, err
-	}
 	aiBackend := httpapi.NewAIBackend(roomHandler, logHandler, runtimeObservabilityHandler, runtimeHandler, worldStateHandler, runtimeAuditHandler, jobHandler, consoleHandler, deploymentProfile.MemberEnabled, httpapi.AIPlatformQueries{Players: playerService, Mods: modControlService, ModMetadata: modService, Backups: backupService, BackupSets: distributedBackupService, Automation: automationService})
 	aiService := aicontrol.New(aiStore, aiBackend)
 	apiContract, err := apicontract.Default()
@@ -1669,7 +1701,12 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		return nil, fmt.Errorf("load OpenAPI contract: %w", err)
 	}
 	aiService.ConfigureAPI(apiContract)
+	if !deploymentProfile.MemberEnabled {
+		aiService.ConfigurePlayerPrivacy(selfService.RoomPolicies)
+	}
 	aiHandler := httpapi.NewAIHandler(aiService)
+	team := httpapi.TeamHandler{Auth: authService, Rooms: roomService, Log: operationLog}
+	aiHandler.SetRoomGrantValidator(team.ValidateRooms)
 	if err := models.RecordMigration(models.CurrentMigrationVersion); err != nil {
 		return nil, err
 	}
@@ -1725,7 +1762,7 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		}
 		return authService.AdministratorByID(principal.AdminID)
 	}))
-	api.Use(httpapi.AITokenScope(aiStore, apiContract, jobService))
+	api.Use(team.Observe(apiContract), httpapi.AITokenScope(aiStore, apiContract, jobService), team.RequireGrants(jobService))
 	{
 		// Reject local Member mutations before validating write-specific headers so
 		// every blocked request reports the same read-only contract.
@@ -1734,6 +1771,8 @@ func initApplicationConfig(manageBackground, ownsDatabase bool, config setting.S
 		v2 := baseV2.Group("", idempotencyStore.Middleware())
 		v2.Use(httpapi.RuntimeTargetBoundary())
 		authHandler.Register(v2.Group("/auth"))
+		team.Register(v2)
+		selfHandler.Register(v2)
 		gameNotificationHandler.Register(v2)
 		v2.GET("/system/capabilities", httpapi.CapabilitiesProvider(func() capabilities.Report {
 			return capabilities.Probe(capabilityConfig)

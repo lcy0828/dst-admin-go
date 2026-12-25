@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"dont/internal/roomops"
+	"dont/internal/worldidentity"
 	worldtemplate "dont/template"
 
 	"github.com/go-ini/ini"
@@ -221,9 +222,11 @@ func (s *Service) SyncRuntimeCatalog(sources []RuntimeCatalogSource) error {
 	values := mergeRuntimeSources(sources, local)
 	confirmedTargets := make(map[string]bool, len(sources))
 	for _, source := range sources {
-		if source.Online && source.Available && !source.Stale {
-			confirmedTargets[source.TargetID] = true
-		}
+		// Several installations may share a target. An empty report from
+		// one cannot confirm removal on a different installation.
+		previous, seen := confirmedTargets[source.TargetID]
+		confirmedTargets[source.TargetID] = (!seen || previous) && source.Online && source.Available &&
+			!source.Stale && source.Inventory.Installation.SavePathOK && source.Inventory.RoomScanComplete
 	}
 	newlyRegistered := make([]string, 0, len(values))
 	for _, value := range values {
@@ -316,12 +319,26 @@ func (s *Service) CheckRoomPresence(roomID string) error {
 // WithRoomPresence serializes a first publication with automatic inventory
 // reconciliation. The callback must only insert the new room-scoped record.
 func (s *Service) WithRoomPresence(roomID string, insert func() error) error {
-	s.store.catalogMu.Lock()
-	defer s.store.catalogMu.Unlock()
-	if err := s.CheckRoomPresence(roomID); err != nil {
+	release, err := s.HoldRoomPresence([]string{roomID})
+	if err != nil {
 		return err
 	}
+	defer release()
 	return insert()
+}
+
+// HoldRoomPresence prevents inventory reconciliation from removing an entry
+// between validation and committing a grant. Callers already hold the selected
+// rooms' operation leases. Do not call other catalog writers until released.
+func (s *Service) HoldRoomPresence(ids []string) (func(), error) {
+	s.store.catalogMu.Lock()
+	for _, id := range ids {
+		if err := s.CheckRoomPresence(id); err != nil {
+			s.store.catalogMu.Unlock()
+			return nil, err
+		}
+	}
+	return s.store.catalogMu.Unlock, nil
 }
 
 func (s *Service) Room(roomID string) (Room, error) {
@@ -667,17 +684,10 @@ func (s *Service) DeleteRoom(roomID string, request DeleteRoomRequest) (DeleteRo
 	if err := os.Rename(source, target); err != nil {
 		return DeleteRoomResult{}, fmt.Errorf("move room to recovery directory: %w", err)
 	}
-	if err := s.store.Unadopt(room.ID); err != nil {
+	if err := s.store.removeManagedRoom(room.ID); err != nil {
 		if rollbackErr := os.Rename(target, source); rollbackErr != nil {
 			return DeleteRoomResult{}, fmt.Errorf("%w; restore room directory: %v", err, rollbackErr)
 		}
-		return DeleteRoomResult{}, err
-	}
-	if err := s.store.RemoveRuntimeCatalogRoom(room.ID); err != nil {
-		if rollbackErr := os.Rename(target, source); rollbackErr != nil {
-			return DeleteRoomResult{}, fmt.Errorf("%w; restore room directory: %v", err, rollbackErr)
-		}
-		_ = s.store.Adopt(room)
 		return DeleteRoomResult{}, err
 	}
 	s.notifyManagedRoom(room.ID, false)
@@ -710,11 +720,7 @@ func (s *Service) FinalizeRemoteRoomRecovery(roomID string) (Room, error) {
 	if !room.Managed {
 		return Room{}, ErrRoomNotManaged
 	}
-	if err := s.store.Unadopt(room.ID); err != nil {
-		return Room{}, err
-	}
-	if err := s.store.RemoveRuntimeCatalogRoom(room.ID); err != nil {
-		_ = s.store.Adopt(room)
+	if err := s.store.removeManagedRoom(room.ID); err != nil {
 		return Room{}, err
 	}
 	s.notifyManagedRoom(room.ID, false)
@@ -808,7 +814,7 @@ func (s *Service) DeleteWorld(roomID, worldID string, request DeleteWorldRequest
 }
 
 func (s *Service) ListRoomRecoveries() ([]RecoveryItem, error) {
-	return listRecoveries(filepath.Join(s.catalog.root, ".dst-admin-trash"), "cluster.ini", "NETWORK", "cluster_name")
+	return listRecoveries(filepath.Join(s.catalog.root, ".dst-admin-trash"), "cluster.ini")
 }
 
 func (s *Service) RestoreRoom(recoveryName string) (Room, error) {
@@ -898,7 +904,7 @@ func (s *Service) ListWorldRecoveries(roomID string) ([]RecoveryItem, error) {
 		return nil, err
 	}
 	roomPath := filepath.Join(s.catalog.root, room.DirectoryName)
-	return listRecoveries(filepath.Join(roomPath, ".dst-admin-trash"), "server.ini", "SHARD", "name")
+	return listRecoveries(filepath.Join(roomPath, ".dst-admin-trash"), "server.ini")
 }
 
 func (s *Service) RestoreWorld(roomID, recoveryName string) (World, error) {
@@ -981,7 +987,7 @@ func (s *Service) PurgeWorldRecovery(roomID, recoveryName string, request PurgeR
 	return nil
 }
 
-func listRecoveries(trashRoot, metadataFile, section, key string) ([]RecoveryItem, error) {
+func listRecoveries(trashRoot, metadataFile string) ([]RecoveryItem, error) {
 	entries, err := os.ReadDir(trashRoot)
 	if os.IsNotExist(err) {
 		return []RecoveryItem{}, nil
@@ -999,14 +1005,19 @@ func listRecoveries(trashRoot, metadataFile, section, key string) ([]RecoveryIte
 		if pathErr != nil {
 			continue
 		}
-		info, statErr := os.Stat(filepath.Join(path, metadataFile))
+		metadata := filepath.Join(path, metadataFile)
+		info, statErr := os.Stat(metadata)
 		if statErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		displayName := directoryName
-		if config, loadErr := ini.Load(filepath.Join(path, metadataFile)); loadErr == nil {
-			if value := strings.TrimSpace(config.Section(section).Key(key).String()); value != "" {
-				displayName = value
+		if metadataFile == "cluster.ini" {
+			if summary, err := worldidentity.ReadClusterSummary(metadata); err == nil && summary.Name != "" {
+				displayName = summary.Name
+			}
+		} else if config, err := ini.LoadSources(ini.LoadOptions{IgnoreContinuation: true}, metadata); err == nil {
+			if value := config.Section("SHARD").Key("name").Value(); !strings.ContainsAny(value, "\r\n") && strings.TrimSpace(value) != "" {
+				displayName = strings.TrimSpace(value)
 			}
 		}
 		items = append(items, RecoveryItem{

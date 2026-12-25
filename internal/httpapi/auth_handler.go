@@ -98,7 +98,7 @@ func (h *AuthHandler) Session(c *gin.Context) {
 	if rawToken, err := c.Cookie(authn.SessionCookieName); err == nil {
 		if authenticated, err := h.service.Authenticate(rawToken); err == nil {
 			result["authenticated"] = true
-			result["user"] = gin.H{"id": authenticated.Admin.ID, "username": authenticated.Admin.Username}
+			result["user"] = sessionUser(authenticated.Admin)
 			result["expiresAt"] = authenticated.Session.ExpiresAt
 			result["csrfToken"] = authenticated.Session.CSRFToken
 			result["onboarding"] = authn.OnboardingFor(authenticated.Admin)
@@ -218,13 +218,19 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	Success(c, http.StatusOK, gin.H{"authenticated": false, "setupRequired": false, "passwordChanged": true, "preferences": h.ui()})
 }
 
+func sessionUser(admin authn.Admin) gin.H {
+	access := admin.Access()
+	return gin.H{"id": admin.ID, "username": admin.Username, "role": access.Role, "roomIds": access.RoomIDs, "permissions": access.Permissions}
+}
+
 func (h *AuthHandler) writeAuthenticated(c *gin.Context, authenticated *authn.AuthenticatedSession, rawToken string, status int, remember bool) {
+	c.Set(authn.ContextAdminKey, authenticated.Admin)
 	setSessionCookie(c, rawToken, authenticated.Session.ExpiresAt, remember)
 	c.Header("Cache-Control", "no-store")
 	Success(c, status, gin.H{
 		"authenticated": true,
 		"setupRequired": false,
-		"user":          gin.H{"id": authenticated.Admin.ID, "username": authenticated.Admin.Username},
+		"user":          sessionUser(authenticated.Admin),
 		"expiresAt":     authenticated.Session.ExpiresAt,
 		"csrfToken":     authenticated.CSRFToken,
 		"preferences":   h.ui(),
@@ -240,6 +246,8 @@ func (h *AuthHandler) writeAuthError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, authn.ErrInvalidCredentials):
 		Failure(c, http.StatusUnauthorized, "INVALID_CREDENTIALS", "用户名或密码错误", nil)
+	case errors.Is(err, authn.ErrMemberConflict):
+		memberFailure(c, err)
 	case errors.Is(err, authn.ErrSetupRequired):
 		Failure(c, http.StatusConflict, "SETUP_REQUIRED", "请先完成管理员初始化", nil)
 	case errors.Is(err, authn.ErrSetupComplete):

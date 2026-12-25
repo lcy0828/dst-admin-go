@@ -542,10 +542,11 @@ func structuralDigest(report shared.RuntimeInventoryReport) string {
 		})
 	}
 	payload, _ := json.Marshal(struct {
-		Installation shared.RuntimeInstallationReport `json:"installation"`
-		Rooms        []shared.RoomInventoryReport     `json:"rooms"`
-		Processes    []processIdentity                `json:"processes"`
-	}{report.Installation, report.Rooms, processes})
+		Installation     shared.RuntimeInstallationReport `json:"installation"`
+		RoomScanComplete bool                             `json:"room_scan_complete"`
+		Rooms            []shared.RoomInventoryReport     `json:"rooms"`
+		Processes        []processIdentity                `json:"processes"`
+	}{report.Installation, report.RoomScanComplete, report.Rooms, processes})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }

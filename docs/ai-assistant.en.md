@@ -38,7 +38,9 @@ A transient model connection failure or temporary provider outage retries the mo
 
 ## External AI and API clients
 
-Create a named, expiring credential in Connections. Its plaintext is shown once. It represents the administrator for **both MCP and REST API**. Expired or revoked credentials, and credentials used while AI is disabled, cannot start new requests.
+Create a named, expiring credential in Connections. Its plaintext is shown once. The profile and room assignments apply to **both MCP and REST API**. Expired or revoked credentials, and credentials used while AI is disabled, cannot start new requests.
+
+Optional [room permissions](team-permissions.en.md) further limit the key. The editor only offers actions supported by the current profile. Check the remaining selections after switching profiles. Member accounts and keys are managed separately. Only the signed-in owner can manage members or view operation history.
 
 MCP uses **Streamable HTTP**:
 
@@ -86,9 +88,9 @@ query online and recorded players. Get the actual room ID from the room list:
 }
 ```
 
-The optional `query.includeAccessLists` defaults to `false` for `game-read` and
-`game-manage` credentials. Explicit `true` is denied for those profiles.
-Panel-management credentials, legacy management keys and signed-in administrators
+The optional `query.includeAccessLists` defaults to `false` for members, keys with
+room roles, and `game-read` and `game-manage` credentials. These callers cannot request `true`.
+Panel-management credentials without room roles, legacy management keys and the signed-in owner
 retain their previous default of including management lists. Explicit `false`
 skips Runtime access-list and controller ban-detail reads for every identity.
 Room authorization and player observation freshness rules still apply.

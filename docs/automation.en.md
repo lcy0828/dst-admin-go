@@ -4,6 +4,8 @@
 
 Select a room in **Scheduled tasks** and add a task. Game commands support existing command templates, including custom templates, and multiline Lua scripts. Commands run in the selected world. Administrator-created schedules support all command risk levels and retain both task results and console records.
 
+The panel checks the current schedule before starting and before each retry. Pausing a task or its group, editing the task or deleting it stops automatic retries of the old plan. Work already in progress may finish. You can still run a paused task manually.
+
 ## Room protection
 
 Open **Room settings → Automatic maintenance → Room protection**. All three switches default to off. Changes save automatically for this room only. To receive alerts without automatic starts, enable **Issue alerts** alone.
@@ -51,7 +53,17 @@ Use `initial` only when the read returned that exact value. A `409 PROTECTION_SE
 
 ## Unattended updates
 
-Enable mod and game server updates separately in **Room settings → Automatic maintenance**. Both are opt-in. New schedules check every 15 minutes; adjust the interval or use a custom Cron expression for game updates. The mod policy is shared with **Mod management → Update policy** and defaults to a 60-second empty-room grace period.
+Open **Automatic maintenance** in the sidebar and select a room. Room settings, the dashboard and the game and mod update pages also link here. Opening the page only reads settings. Game and mod updates are separate opt-ins. Upgrades retain existing room settings.
+
+- **Game server** supports checks every 15 minutes, every 30 minutes, hourly or on a custom schedule. Manage multiple schedules or paused groups under scheduled tasks. Open any of the three most recent scheduled runs for details. Task history also includes manual runs and previous schedules.
+- **Mods** shares its settings with mod management. Check-only mode does not download or restart. Automatic mode supports intervals of 5 to 1440 minutes and an empty-room grace period of 30 to 1800 seconds, initially 60. Existing download-only policies can be retained. The panel keeps the three most recent automated check or activation results starting with this upgrade. Manual actions do not replace these entries.
+- **In-game shutdown notices** shares the [game notification settings](game-notifications.md). When enabled, the countdown can range from 10 to 600 seconds and defaults to 30. Confirmed empty rooms skip announcements and countdowns. Use the mod settings to separately announce pending updates to online players.
+
+When saving a game update schedule, the panel reloads the room's schedules and groups. If someone else changed them or the panel could not confirm the result, refresh before trying again. Older servers may show only some scheduled runs. Check task history for details.
+
+In download-only mode, announcements explain that an administrator must restart the game to apply the update. If you switch to check-only mode or turn automatic updates off, a download already in progress may finish. The panel rechecks the setting before an automatic restart.
+
+An empty history can mean a plan has not run yet or the previous server did not store results. If you delete a room and reuse its directory, configure maintenance again for the new room.
 
 When an update is available, the system actively checks every affected room. Online players or unavailable presence information defer maintenance. Rooms sharing an installation are checked together; game installations for split rooms are updated together to keep Master and Caves on compatible builds. Mods download while empty and are rechecked after the grace period before restarting. Game updates create protection backups first, then update and verify startup. Only previously running worlds resume; no update means no restart. An interrupted game release blocks further automatic updates for those installations until you recover it in **Game server management**, preserving the original recovery records.
 

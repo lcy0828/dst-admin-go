@@ -34,29 +34,37 @@ type ConfigInput struct {
 	ClearKey bool   `json:"clearKey"`
 }
 type Token struct {
-	Profile   string    `json:"profile"`
-	RoomIDs   []string  `json:"roomIds,omitempty"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	CreatedAt time.Time `json:"createdAt"`
+	Role        string    `json:"role,omitempty"`
+	Permissions []string  `json:"permissions,omitempty"`
+	Profile     string    `json:"profile"`
+	RoomIDs     []string  `json:"roomIds,omitempty"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 type TokenInput struct {
-	Profile string   `json:"profile"`
-	RoomIDs []string `json:"roomIds,omitempty"`
-	Name    string   `json:"name"`
-	Days    int      `json:"days"`
-	AdminID int      `json:"-"`
+	Role        string   `json:"role,omitempty"`
+	Permissions []string `json:"permissions,omitempty"`
+	Profile     string   `json:"profile"`
+	RoomIDs     []string `json:"roomIds,omitempty"`
+	Name        string   `json:"name"`
+	Days        int      `json:"days"`
+	AdminID     int      `json:"-"`
 }
 type Principal struct {
-	catalog        *apicontract.Catalog
-	companionPanel bool // Explicit trusted panel-wide delegation; keeps room filters.
-	companionScope bool // Empty delegated room lists mean no rooms, never all rooms.
-	Profile        string
-	RoomIDs        []string
-	ID             string
-	AdminID        int
-	RoomID         string // Optional actual credential scope; page selection is only context.
+	TokenName          string `json:"-"`
+	Role               string
+	Permissions        []string
+	catalog            *apicontract.Catalog
+	privatePlayerRooms []string
+	companionPanel     bool // Explicit trusted panel-wide delegation; keeps room filters.
+	companionScope     bool // Empty delegated room lists mean no rooms, never all rooms.
+	Profile            string
+	RoomIDs            []string
+	ID                 string
+	AdminID            int
+	RoomID             string // Optional actual credential scope; page selection is only context.
 }
 type Arguments struct {
 	Refresh            bool   `json:"refresh,omitempty"`

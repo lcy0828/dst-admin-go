@@ -18,7 +18,9 @@ func FleetMemberPolicy(memberEnabled bool) gin.HandlerFunc {
 		}
 		// A pre-existing link belongs only to this panel's database. Let
 		// its authenticated owner revoke it without enabling Runtime writes.
-		if c.Request.Method == http.MethodDelete && c.FullPath() == "/api/v2/rooms/:roomId/share" {
+		// Local account changes must remain possible when the panel is a worker.
+		if c.FullPath() == "/api/v2/system/members" || c.FullPath() == "/api/v2/system/members/:memberId" ||
+			c.Request.Method == http.MethodDelete && c.FullPath() == "/api/v2/rooms/:roomId/share" {
 			c.Next()
 			return
 		}

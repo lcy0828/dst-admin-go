@@ -247,11 +247,16 @@ func TestCompanionGatewayRealRouterIdentityScopeAndDedup(t *testing.T) {
 			}
 			Success(c, 200, gin.H{"source": "save", "status": "complete", "worldName": "Caves", "inventory": []gin.H{{"prefab": "cutgrass", "count": 5}}})
 		})
+		selfRoom, _, _ := installPlayerSelfFixture(t, db, service, v2)
 		server := httptest.NewServer(router)
 		defer server.Close()
 		command := exec.Command(python, "-m", "unittest", "test_generic_live_contract", "-q")
-		command.Dir = "../../integrations/astrbot/tests"
-		command.Env = append(os.Environ(), "DST_TEST_GENERIC_URL="+server.URL, "DST_TEST_GENERIC_TOKEN="+secret)
+		tests, err := filepath.Abs("../../integrations/astrbot/tests")
+		if err != nil {
+			t.Fatal(err)
+		}
+		command.Dir = t.TempDir()
+		command.Env = append(os.Environ(), "DST_TEST_GENERIC_URL="+server.URL, "DST_TEST_GENERIC_TOKEN="+secret, "DST_TEST_SELF_ROOM="+selfRoom, "PYTHONPATH="+tests+string(os.PathListSeparator)+filepath.Dir(tests)+string(os.PathListSeparator)+os.Getenv("PYTHONPATH"))
 		if output, e := command.CombinedOutput(); e != nil {
 			t.Fatalf("real plugin failed: %v\n%s", e, output)
 		}

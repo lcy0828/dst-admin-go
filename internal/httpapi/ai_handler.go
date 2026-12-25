@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -14,11 +15,16 @@ import (
 )
 
 type AIHandler struct {
-	service        *aicontrol.Service
-	resourceRouter http.Handler
+	service            *aicontrol.Service
+	resourceRouter     http.Handler
+	roomGrantValidator func(*gin.Context, []string) (func(), bool)
 }
 
 func NewAIHandler(service *aicontrol.Service) *AIHandler { return &AIHandler{service: service} }
+func (h *AIHandler) SetRoomGrantValidator(validator func(*gin.Context, []string) (func(), bool)) {
+	h.roomGrantValidator = validator
+}
+
 func (h *AIHandler) Register(v2 *gin.RouterGroup) {
 	h.registerBot(v2)
 	h.registerTasks(v2)
@@ -85,8 +91,9 @@ func (h *AIHandler) tokens(c *gin.Context) {
 }
 func (h *AIHandler) createToken(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-	var input aicontrol.TokenInput
-	if c.ShouldBindJSON(&input) != nil {
+	raw, err := io.ReadAll(c.Request.Body)
+	input, decodeErr := aicontrol.DecodeTokenInput(raw)
+	if err != nil || decodeErr != nil {
 		aiFailure(c, aicontrol.ErrInvalid)
 		return
 	}
@@ -94,6 +101,13 @@ func (h *AIHandler) createToken(c *gin.Context) {
 		if admin, ok := value.(authn.Admin); ok {
 			input.AdminID = admin.ID
 		}
+	}
+	if input.Role != "" && h.roomGrantValidator != nil {
+		release, ok := h.roomGrantValidator(c, input.RoomIDs)
+		if !ok {
+			return
+		}
+		defer release()
 	}
 	token, secret, err := h.service.Store.CreateToken(input)
 	if err != nil {

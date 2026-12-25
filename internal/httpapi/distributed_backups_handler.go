@@ -140,6 +140,10 @@ func (h *DistributedBackupHandler) create(c *gin.Context) {
 	if mode == "" {
 		mode = distributedbackup.ModeHot
 	}
+	if delegatedRequest(c) && mode != distributedbackup.ModeHot {
+		Failure(c, 403, "ROOM_ACCESS_DENIED", "仅允许不停服备份", nil)
+		return
+	}
 	if mode != distributedbackup.ModeCold && mode != distributedbackup.ModeHot && mode != distributedbackup.ModeAutomatic {
 		Failure(c, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "备份模式无效", nil)
 		return

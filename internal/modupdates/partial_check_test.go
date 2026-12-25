@@ -101,7 +101,7 @@ func TestNewDownloadFailureCannotKeepPreviousPreparedMarker(t *testing.T) {
 	f := newUpdateTestFixture(t)
 	state := State{RoomID: "room", Status: StatusPrepared, PreparedAt: &f.now, AvailableModIDs: []string{"100"}, PendingUpdate: &PendingUpdate{ModIDs: []string{"100"}, AffectedRoomIDs: []string{"room"}}}
 	f.catalog.updateErr = errors.New("download failed")
-	state, err := f.service.downloadUpdates(context.Background(), state, []string{"200"})
+	state, err := f.service.downloadUpdates(context.Background(), state, []string{"200"}, nil)
 	if err == nil || state.PreparedAt != nil || state.PendingUpdate == nil || len(state.PendingUpdate.ModIDs) != 2 {
 		t.Fatal(state, err)
 	}

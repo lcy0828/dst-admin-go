@@ -322,7 +322,7 @@ func TestBotViewCoversPluginFixedReads(t *testing.T) {
 	if err != nil {
 		t.Skip("plugin sources are not part of this checkout")
 	}
-	block := regexp.MustCompile(`(?s)READS = frozenset\(\s*\{(.*?)\}`).FindSubmatch(source)
+	block := regexp.MustCompile(`(?ms)^READS = frozenset\(\s*\{(.*?)\}`).FindSubmatch(source)
 	if block == nil {
 		t.Fatal("plugin READS not found")
 	}

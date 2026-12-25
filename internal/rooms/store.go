@@ -76,25 +76,19 @@ func (s *Store) Adopt(room Room) error {
 }
 
 func (s *Store) Unadopt(roomID string) error {
-	tx := s.db.Begin()
-	if tx.Error != nil {
-		return tx.Error
-	}
+	return s.db.Transaction(func(tx *gorm.DB) error { return s.unadopt(tx, roomID) })
+}
+
+func (s *Store) unadopt(tx *gorm.DB, roomID string) error {
 	if err := tx.Table(s.table).Where("room_id = ?", roomID).Delete(&managedRoomRecord{}).Error; err != nil {
-		tx.Rollback()
 		return fmt.Errorf("unadopt room: %w", err)
 	}
 	if s.RemoveRoomShare != nil {
 		if err := s.RemoveRoomShare(tx, roomID); err != nil {
-			tx.Rollback()
 			return err
 		}
 	}
-	if err := forgetRoomRuntimeModes(tx, s.runtimeModesTable(), roomID); err != nil {
-		tx.Rollback()
-		return err
-	}
-	return tx.Commit().Error
+	return forgetRoomRuntimeModes(tx, s.runtimeModesTable(), roomID)
 }
 
 // A directory name can be reused without an intervening deletion event.

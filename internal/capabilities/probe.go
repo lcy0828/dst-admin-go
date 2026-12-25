@@ -121,6 +121,7 @@ func Probe(config Config) Report {
 			"fleetManagement":     true,
 			"fleetController":     profile.ControllerEnabled,
 			"fleetMember":         profile.MemberEnabled,
+			"playerSelfService":   !profile.MemberEnabled,
 			"localExecutor":       profile.LocalExecutorEnabled,
 			"mapGeneration":       mapRenderer.Available && paths["maps"].Configured,
 			"macSteamIntegration": layout.Kind != dstinstall.LayoutMac || steamClientLibrary.Available,

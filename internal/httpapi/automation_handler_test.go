@@ -90,6 +90,21 @@ func TestAutomationHTTPCRUDRunAndImportPreview(t *testing.T) {
 	if responseData(t, response)["total"] != float64(1) {
 		t.Fatalf("unexpected runs: %s", response.Body.String())
 	}
+	for query, want := range map[string]float64{
+		"action=world.state.refresh&trigger=manual": 1,
+		"action=game.update-empty&trigger=manual":   0,
+		"trigger=schedule":                          0,
+	} {
+		response = performJSON(router, http.MethodGet, "/api/v2/rooms/room/automation/runs?"+query, nil, nil, "")
+		assertStatus(t, response, http.StatusOK)
+		if responseData(t, response)["total"] != want {
+			t.Fatal("filter ignored", query)
+		}
+	}
+	for _, query := range []string{"trigger=auto", "action=game.update"} {
+		response = performJSON(router, http.MethodGet, "/api/v2/rooms/room/automation/runs?"+query, nil, nil, "")
+		assertStatus(t, response, http.StatusUnprocessableEntity)
+	}
 	document := map[string]interface{}{"version": 1, "groups": []map[string]interface{}{{"key": "ops", "name": "Ops", "enabled": true}}, "tasks": []map[string]interface{}{{"groupKey": "ops", "name": "Refresh logs", "enabled": true, "schedule": "0 10 * * *", "timezone": "Asia/Shanghai", "action": "log.structured.refresh", "worldIds": []string{}, "parameters": map[string]interface{}{}, "timeoutSeconds": 30}}}
 	response = performJSON(router, http.MethodPost, "/api/v2/rooms/room/automation/imports/preview", document, nil, "")
 	assertStatus(t, response, http.StatusOK)

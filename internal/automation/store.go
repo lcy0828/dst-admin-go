@@ -47,6 +47,7 @@ type taskRecord struct {
 }
 
 type runRecord struct {
+	SkipReason string `gorm:"type:varchar(32)"`
 	ID         string `gorm:"type:char(36);primary_key"`
 	TaskID     string `gorm:"type:char(36);not null;index"`
 	TaskName   string `gorm:"type:varchar(80);not null"`
@@ -181,6 +182,20 @@ func (s *Store) ScheduledTasks() ([]Task, error) {
 	return s.tasksFromRecords(records)
 }
 
+// Check the exact plan again after queueing or sleeping. A directory can
+// already belong to a different room by the time a retry wakes up.
+func (s *Store) canExecute(task Task, trigger Trigger) (bool, error) {
+	query := s.db.Table(s.tasksTable+" AS task").
+		Joins("JOIN "+s.groupsTable+" AS grp ON grp.id = task.group_id AND grp.room_id = task.room_id").
+		Where("task.room_id = ? AND task.id = ? AND task.revision = ?", task.RoomID, task.ID, task.Revision)
+	if trigger == TriggerSchedule {
+		query = query.Where("task.enabled = ? AND grp.enabled = ?", true, true)
+	}
+	var count int
+	err := query.Count(&count).Error
+	return count == 1, err
+}
+
 func (s *Store) Task(roomID, taskID string) (Task, error) {
 	var record taskRecord
 	result := s.db.Table(s.tasksTable).Where("room_id = ? AND id = ?", roomID, taskID).First(&record)
@@ -251,25 +266,22 @@ func (s *Store) DeleteTask(roomID, taskID string) error {
 }
 
 func (s *Store) DeleteRoomTasks(roomID string) error {
-	tx := s.db.Begin()
-	if tx.Error != nil {
-		return tx.Error
-	}
-	rollback := func(err error) error {
-		tx.Rollback()
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		return s.RemoveRoomSchedules(tx, roomID)
+	})
+}
+
+// RemoveRoomSchedules participates in catalog removal. Keep the independent
+// run history for auditing, but never carry active tasks into a new room.
+func (s *Store) RemoveRoomSchedules(tx *gorm.DB, roomID string) error {
+	if err := tx.Table(s.tasksTable).Where("room_id = ?", roomID).Delete(&taskRecord{}).Error; err != nil {
 		return err
 	}
-	if err := tx.Table(s.tasksTable).Where("room_id = ?", roomID).Delete(&taskRecord{}).Error; err != nil {
-		return rollback(err)
-	}
-	if err := tx.Table(s.groupsTable).Where("room_id = ?", roomID).Delete(&groupRecord{}).Error; err != nil {
-		return rollback(err)
-	}
-	return tx.Commit().Error
+	return tx.Table(s.groupsTable).Where("room_id = ?", roomID).Delete(&groupRecord{}).Error
 }
 
 func (s *Store) CreateRun(run Run) (Run, error) {
-	record := runRecord{ID: run.ID, TaskID: run.TaskID, TaskName: run.TaskName, GroupID: run.GroupID, GroupName: run.GroupName, RoomID: run.RoomID, Action: string(run.Action), Trigger: string(run.Trigger), Status: string(run.Status), JobID: run.JobID, Output: run.Output, Error: run.Error, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, DurationMs: run.DurationMs, RetryCount: run.RetryCount, CreatedAt: run.CreatedAt.UTC()}
+	record := runRecord{SkipReason: run.SkipReason, ID: run.ID, TaskID: run.TaskID, TaskName: run.TaskName, GroupID: run.GroupID, GroupName: run.GroupName, RoomID: run.RoomID, Action: string(run.Action), Trigger: string(run.Trigger), Status: string(run.Status), JobID: run.JobID, Output: run.Output, Error: run.Error, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, DurationMs: run.DurationMs, RetryCount: run.RetryCount, CreatedAt: run.CreatedAt.UTC()}
 	if err := s.db.Table(s.runsTable).Create(&record).Error; err != nil {
 		return Run{}, err
 	}
@@ -285,6 +297,13 @@ func (s *Store) StartRun(runID string, startedAt time.Time) error {
 }
 
 func (s *Store) FinishRun(runID string, status RunStatus, output, errorMessage string, retryCount int, finishedAt time.Time) error {
+	return s.finishRun(runID, status, output, errorMessage, "", retryCount, finishedAt, "")
+}
+
+func (s *Store) finishRun(runID string, status RunStatus, output, errorMessage, skipReason string, retryCount int, finishedAt time.Time, revision string) error {
+	if status != RunSkipped {
+		skipReason = ""
+	}
 	var record runRecord
 	if err := s.db.Table(s.runsTable).Where("id = ?", runID).First(&record).Error; err != nil {
 		return err
@@ -298,11 +317,15 @@ func (s *Store) FinishRun(runID string, status RunStatus, output, errorMessage s
 	if tx.Error != nil {
 		return tx.Error
 	}
-	if err := tx.Table(s.runsTable).Where("id = ?", runID).Updates(map[string]interface{}{"status": string(status), "output": output, "error": errorMessage, "finished_at": finishedAt.UTC(), "duration_ms": duration, "retry_count": retryCount}).Error; err != nil {
+	if err := tx.Table(s.runsTable).Where("id = ?", runID).Updates(map[string]interface{}{"status": string(status), "output": output, "skip_reason": skipReason, "error": errorMessage, "finished_at": finishedAt.UTC(), "duration_ms": duration, "retry_count": retryCount}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
-	if err := tx.Table(s.tasksTable).Where("id = ?", record.TaskID).Updates(map[string]interface{}{"last_run_at": finishedAt.UTC(), "last_status": string(status), "last_job_id": record.JobID}).Error; err != nil {
+	task := tx.Table(s.tasksTable).Where("id = ? AND room_id = ?", record.TaskID, record.RoomID)
+	if revision != "" {
+		task = task.Where("revision = ?", revision)
+	}
+	if err := task.Updates(map[string]interface{}{"last_run_at": finishedAt.UTC(), "last_status": string(status), "last_job_id": record.JobID}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -331,6 +354,12 @@ func (s *Store) RecoverRuns() error {
 
 func (s *Store) Runs(roomID string, filter RunFilter) (RunList, error) {
 	query := s.db.Table(s.runsTable).Where("room_id = ?", roomID)
+	if filter.Action != "" {
+		query = query.Where("action = ?", filter.Action)
+	}
+	if filter.Trigger != "" {
+		query = query.Where(map[string]interface{}{"trigger": string(filter.Trigger)})
+	}
 	if filter.TaskID != "" {
 		query = query.Where("task_id = ?", filter.TaskID)
 	}
@@ -570,7 +599,7 @@ func groupFromRecord(record groupRecord, taskCount int) Group {
 }
 
 func runFromRecord(record runRecord) Run {
-	return Run{ID: record.ID, TaskID: record.TaskID, TaskName: record.TaskName, GroupID: record.GroupID, GroupName: record.GroupName, RoomID: record.RoomID, Action: Action(record.Action), Trigger: Trigger(record.Trigger), Status: RunStatus(record.Status), JobID: record.JobID, Output: record.Output, Error: record.Error, StartedAt: utcPointer(record.StartedAt), FinishedAt: utcPointer(record.FinishedAt), DurationMs: record.DurationMs, RetryCount: record.RetryCount, CreatedAt: record.CreatedAt.UTC()}
+	return Run{SkipReason: record.SkipReason, ID: record.ID, TaskID: record.TaskID, TaskName: record.TaskName, GroupID: record.GroupID, GroupName: record.GroupName, RoomID: record.RoomID, Action: Action(record.Action), Trigger: Trigger(record.Trigger), Status: RunStatus(record.Status), JobID: record.JobID, Output: record.Output, Error: record.Error, StartedAt: utcPointer(record.StartedAt), FinishedAt: utcPointer(record.FinishedAt), DurationMs: record.DurationMs, RetryCount: record.RetryCount, CreatedAt: record.CreatedAt.UTC()}
 }
 
 func utcPointer(value *time.Time) *time.Time {

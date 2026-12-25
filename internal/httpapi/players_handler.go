@@ -22,6 +22,7 @@ import (
 type PlayerService interface {
 	List(string, players.ListFilter) (players.List, error)
 	Player(string, string) (players.Player, error)
+	PlayerSnapshot(string, string) (players.Player, error)
 	WorldTargets(string) ([]players.WorldTarget, error)
 	RefreshWorld(context.Context, string, string) (players.RefreshResult, error)
 	Act(context.Context, string, string, string, players.Action, players.ActionRequest) (players.ActionResult, error)
@@ -73,16 +74,30 @@ func (h *PlayerHandler) list(c *gin.Context) {
 	if !ok {
 		return
 	}
+	private := automationPrincipal(c).PrivatePlayerRoom(c.Param("roomId"))
+	status := c.Query("status")
+	if private {
+		if c.Query("scope") == "history" || status != "" && status != "online" || c.Query("query") != "" || c.Query("includeAccessLists") != "" && c.Query("includeAccessLists") != "false" {
+			Failure(c, 403, "AI_SCOPE_DENIED", "本房间仅向群成员提供在线名单", nil)
+			return
+		}
+		status = "online"
+		access.Include = false
+	}
 	var syncErr error
 	if syncer, ok := h.players.(passivePlayerSynchronizer); ok && c.Query("scope") != "history" {
 		syncErr = syncer.SyncPassivePlayers(c.Request.Context(), c.Param("roomId"))
 	}
 	value, err := h.players.List(c.Param("roomId"), players.ListFilter{
-		Scope: c.Query("scope"), Query: c.Query("query"), Status: c.Query("status"), WorldID: c.Query("worldId"),
+		Scope: c.Query("scope"), Query: c.Query("query"), Status: status, WorldID: c.Query("worldId"),
 		Prefab: c.Query("prefab"), Limit: limit, Offset: offset, SkipAccessLists: !access.Include,
 	})
 	if err != nil {
 		playerFailure(c, err)
+		return
+	}
+	if private {
+		Success(c, http.StatusOK, onlineSummary(value, syncErr != nil))
 		return
 	}
 	if syncErr != nil {
@@ -100,7 +115,11 @@ func (h *PlayerHandler) player(c *gin.Context) {
 	if syncer, ok := h.players.(passivePlayerSynchronizer); ok && players.ValidID(c.Param("playerId")) {
 		syncErr = syncer.SyncPassivePlayers(c.Request.Context(), c.Param("roomId"))
 	}
-	value, err := h.players.Player(c.Param("roomId"), c.Param("playerId"))
+	lookup := h.players.Player
+	if delegatedRequest(c) {
+		lookup = h.players.PlayerSnapshot
+	}
+	value, err := lookup(c.Param("roomId"), c.Param("playerId"))
 	if err != nil {
 		playerFailure(c, err)
 		return
@@ -224,7 +243,7 @@ func (h *PlayerHandler) action(action players.Action) gin.HandlerFunc {
 			Failure(c, http.StatusBadRequest, "INVALID_JSON", "请求内容不是有效的玩家操作", nil)
 			return
 		}
-		player, err := h.players.Player(c.Param("roomId"), playerID)
+		player, err := h.players.PlayerSnapshot(c.Param("roomId"), playerID)
 		if err != nil {
 			playerFailure(c, err)
 			return
@@ -341,4 +360,26 @@ func (h *PlayerHandler) resolve(c *gin.Context) {
 		return
 	}
 	Success(c, 200, value)
+}
+
+// Use an allowlist so new personal fields never flow to the shared group view.
+func onlineSummary(list players.List, syncFailed bool) gin.H {
+	items := make([]gin.H, 0, len(list.Items))
+	for _, p := range list.Items {
+		if !p.Online || p.Historical || p.PresenceStatus != players.FreshnessLive {
+			continue
+		}
+		item := gin.H{"id": p.ID, "name": p.Name, "prefab": p.Prefab, "online": true, "presenceStatus": p.PresenceStatus,
+			"presenceObservedAt": p.PresenceObservedAt, "worldConfirmed": p.WorldConfirmed, "presenceConflict": p.PresenceConflict}
+		if p.WorldConfirmed {
+			item["worldId"], item["worldName"] = p.WorldID, p.WorldName
+		}
+		items = append(items, item)
+	}
+	data := gin.H{"items": items, "total": list.Total, "limit": list.Limit, "offset": list.Offset, "online": list.Online,
+		"staleOnline": list.StaleOnline, "accessListsAvailable": false, "accessListsState": "not_permitted"}
+	if syncFailed || list.StaleOnline > 0 {
+		data["warnings"] = []string{"部分玩家状态尚未确认，仅展示已确认在线的玩家"}
+	}
+	return data
 }

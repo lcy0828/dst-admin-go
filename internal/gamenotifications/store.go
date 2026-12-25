@@ -315,6 +315,11 @@ func (s *Store) deliveries(notificationIDs []string) (map[string][]Delivery, err
 	return grouped, nil
 }
 
+// RemovePolicy resets future reminders without deleting delivery history.
+func (s *Store) RemovePolicy(tx *gorm.DB, roomID string) error {
+	return tx.Table(s.policiesTable).Where("room_id = ?", roomID).Delete(&policyRecord{}).Error
+}
+
 func (s *Store) Policy(roomID string) (Policy, error) {
 	var record policyRecord
 	result := s.db.Table(s.policiesTable).Where("room_id = ?", roomID).First(&record)

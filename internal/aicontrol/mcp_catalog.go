@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -218,6 +219,24 @@ func (s *Service) catalogMiddleware(definitions []*mcp.Tool) mcp.Middleware {
 						projected.InputSchema = playerListInputSchema(p, definition.InputSchema.(map[string]any))
 						projected.Description += "\n" + playerListScopeHint(p)
 						definition = &projected
+					} else if p.Role != "" {
+						if input, help := roleInputSchema(p, definition.Name, definition.InputSchema.(map[string]any)); help != "" {
+							projected := *definition
+							projected.InputSchema, projected.Description = input, help
+							details := maps.Clone(info)
+							details["cn_purpose"] = help
+							delete(details, "actions")
+							delete(details, "symptoms")
+							delete(details, "slang")
+							projected.Meta = mcp.Meta{mcpMetadataKey: details}
+							if !isTask {
+								projected.Title = help
+								hints := *definition.Annotations
+								hints.Title = help
+								projected.Annotations = &hints
+							}
+							definition = &projected
+						}
 					}
 					selected = append(selected, definition)
 				}

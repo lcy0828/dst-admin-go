@@ -105,6 +105,10 @@ func (playerHandlerService) Player(_ string, playerID string) (players.Player, e
 	return players.Player{ID: playerID, Name: "Willow", Online: true, WorldID: "master"}, nil
 }
 
+func (s playerHandlerService) PlayerSnapshot(room, id string) (players.Player, error) {
+	return s.Player(room, id)
+}
+
 func (playerHandlerService) WorldTargets(string) ([]players.WorldTarget, error) {
 	return []players.WorldTarget{{ID: "master", Name: "地面"}, {ID: "caves", Name: "洞穴"}}, nil
 }

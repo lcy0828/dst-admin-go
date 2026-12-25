@@ -421,14 +421,14 @@ func recommendedTaskInput(c BotCapability) map[string]any {
 func (s *Service) findTasks(p Principal, in TaskInput) (TaskResponse, error) {
 	byID := map[string]BotCapability{}
 	docs := []intent.CapabilityDoc{}
-	for _, c := range BotCapabilities() {
+	for _, c := range p.botRecipes() {
 		allowed := false
 		scope := append(append([]string{}, p.RoomIDs...), p.RoomID, "__unscoped__")
 		if in.Room != "" {
 			scope = []string{in.Room}
 		}
 		for _, room := range scope {
-			if _, e := s.botCapability(p, c.ID, room); e == nil {
+			if _, exists := s.catalog.Operation(c.Operation); exists && p.allowsRecipe(c, room) {
 				allowed = true
 				break
 			}

@@ -11,6 +11,8 @@
 [AstrBot 伴随助手](astrbot-companion.md)，按角色将模型工具缩减为 3 / 5 / 7 个，
 常用问题直接调用面板，不请求模型。
 
+创建密钥时可按 [成员与权限](team-permissions.md) 进一步限制操作。指定房间和 `role` 后，`permissions` 可用来调整角色预选项。密钥仍受用途限制。发现和执行都检查授权，`runRoomAction` 只允许已勾选的动作，备份仅允许不停服模式。
+
 ```json
 {"query":"给房间设置定时备份","limit":5}
 ```

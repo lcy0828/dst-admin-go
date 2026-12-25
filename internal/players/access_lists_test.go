@@ -49,6 +49,12 @@ func TestBasePlayerListSkipsManagementSourcesForLocalAndRemote(t *testing.T) {
 				if err != nil || len(base.Items) != 1 {
 					t.Fatalf("base query depends on management source: %+v %v", base, err)
 				}
+				if scope == "current" {
+					detail, err := service.PlayerSnapshot("room", "KU_ONE")
+					if err != nil || detail.ID != "KU_ONE" || detail.AccessListsAvailable || detail.Banned || detail.BanReason != "" {
+						t.Fatalf("snapshot depends on management source: %+v %v", detail, err)
+					}
+				}
 				if access.readCount != before || len(sender.scripts) != sent {
 					t.Fatal("base query read Runtime config or sent a command")
 				}

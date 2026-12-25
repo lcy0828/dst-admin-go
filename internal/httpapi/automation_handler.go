@@ -207,7 +207,11 @@ func (h *AutomationHandler) runs(c *gin.Context) {
 		automationFailure(c, automation.ErrInvalidInput)
 		return
 	}
-	value, err := h.service.Runs(c.Param("roomId"), automation.RunFilter{TaskID: c.Query("taskId"), GroupID: c.Query("groupId"), Status: automation.RunStatus(c.Query("status")), StartAt: startAt, EndAt: endAt, Limit: limit, Offset: offset})
+	value, err := h.service.Runs(c.Param("roomId"), automation.RunFilter{
+		Action: automation.Action(c.Query("action")), Trigger: automation.Trigger(c.Query("trigger")),
+		TaskID: c.Query("taskId"), GroupID: c.Query("groupId"), Status: automation.RunStatus(c.Query("status")),
+		StartAt: startAt, EndAt: endAt, Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		automationFailure(c, err)
 		return

@@ -330,14 +330,19 @@ func (e *DomainExecutor) execute(ctx context.Context, task Task, jobID string, s
 		if errors.Is(err, gameupdate.ErrReleaseRecoveryNeeded) {
 			return ExecutionResult{}, err
 		}
-		if errors.Is(err, maintenance.ErrPlayersOnline) || errors.Is(err, maintenance.ErrPresenceUnavailable) || errors.Is(err, gameupdate.ErrReleasePreviewBlocked) {
-			return ExecutionResult{Message: err.Error(), Skipped: true}, nil
+		switch {
+		case errors.Is(err, maintenance.ErrPlayersOnline):
+			return ExecutionResult{Message: err.Error(), Skipped: true, SkipReason: "players_online"}, nil
+		case errors.Is(err, maintenance.ErrPresenceUnavailable):
+			return ExecutionResult{Message: err.Error(), Skipped: true, SkipReason: "presence_unknown"}, nil
+		case errors.Is(err, gameupdate.ErrReleasePreviewBlocked):
+			return ExecutionResult{Message: err.Error(), Skipped: true, SkipReason: "blocked"}, nil
 		}
 		if err != nil {
 			return ExecutionResult{}, err
 		}
 		if !updated {
-			return ExecutionResult{Message: "游戏服务端已是最新版本，无需重启", Skipped: true}, nil
+			return ExecutionResult{Message: "游戏服务端已是最新版本，无需重启", Skipped: true, SkipReason: "up_to_date"}, nil
 		}
 		return ExecutionResult{Message: "游戏服务端已更新，原本运行的世界已恢复"}, nil
 	case ActionRoomStart, ActionRoomStop, ActionRoomRestart:

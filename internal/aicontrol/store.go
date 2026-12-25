@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -215,32 +216,80 @@ func (s *Store) CreateToken(input TokenInput) (Token, string, error) {
 	}
 	secret := "dstai_" + base64.RawURLEncoding.EncodeToString(raw)
 	now := time.Now().UTC()
-	t := Token{Profile: input.Profile, RoomIDs: input.RoomIDs, ID: uuid.NewString(), Name: strings.TrimSpace(input.Name), CreatedAt: now, ExpiresAt: now.Add(time.Duration(input.Days) * 24 * time.Hour)}
+	t := Token{Role: input.Role, Permissions: input.Permissions, Profile: input.Profile, RoomIDs: input.RoomIDs, ID: uuid.NewString(), Name: strings.TrimSpace(input.Name), CreatedAt: now, ExpiresAt: now.Add(time.Duration(input.Days) * 24 * time.Hour)}
 	data, _ := json.Marshal(t)
-	err := s.db.Table(s.tokenTable).Create(&tokenRecord{ID: t.ID, Digest: digest(secret), Data: string(data), AdminID: input.AdminID}).Error
+	keyDigest := digest(secret)
+	if t.Role != "" {
+		keyDigest = roleTokenDigest(secret)
+	}
+	err := s.db.Table(s.tokenTable).Create(&tokenRecord{ID: t.ID, Digest: keyDigest, Data: string(data), AdminID: input.AdminID}).Error
 	return t, secret, err
 }
-func (s *Store) token(where string, value any) (Principal, error) {
-	var row tokenRecord
-	if err := s.db.Table(s.tokenTable).Where(where, value).First(&row).Error; err != nil {
-		return Principal{}, ErrDenied
-	}
-	var t Token
-	if json.Unmarshal([]byte(row.Data), &t) != nil || !t.ExpiresAt.After(time.Now()) {
-		return Principal{}, ErrDenied
-	}
-	scope := TokenInput{Profile: t.Profile, RoomIDs: t.RoomIDs}
-	if normalizeTokenScope(&scope) != nil {
-		return Principal{}, ErrDenied
-	}
-	return Principal{ID: t.ID, AdminID: row.AdminID, Profile: scope.Profile, RoomIDs: scope.RoomIDs}, nil
-}
+
+// Older releases ignore role fields. A separate digest domain prevents them
+// from treating these credentials as unrestricted keys after a downgrade.
+func roleTokenDigest(secret string) string { return digest("room-role-v1\x00" + secret) }
+
 func (s *Store) Authenticate(secret string) (Principal, error) {
 	if !strings.HasPrefix(secret, "dstai_") || len(secret) > 100 {
 		return Principal{}, ErrDenied
 	}
-	return s.token("digest = ?", digest(secret))
+	roleDigest := roleTokenDigest(secret)
+	var row tokenRecord
+	if err := s.db.Table(s.tokenTable).Where("digest IN (?)", []string{digest(secret), roleDigest}).First(&row).Error; err != nil {
+		return Principal{}, ErrDenied
+	}
+	var t Token
+	if json.Unmarshal([]byte(row.Data), &t) != nil || t.ID != row.ID || !t.ExpiresAt.After(time.Now()) || (t.Role != "") != (row.Digest == roleDigest) {
+		return Principal{}, ErrDenied
+	}
+	// A role-scoped credential persists its explicit ceiling, never a live
+	// reference to a preset that a later version might broaden.
+	if t.Role != "" && len(t.Permissions) == 0 {
+		return Principal{}, ErrDenied
+	}
+	scope := TokenInput{Role: t.Role, Permissions: t.Permissions, Profile: t.Profile, RoomIDs: t.RoomIDs}
+	if normalizeTokenScope(&scope) != nil {
+		return Principal{}, ErrDenied
+	}
+	return Principal{ID: t.ID, TokenName: t.Name, Role: scope.Role, Permissions: scope.Permissions, AdminID: row.AdminID, Profile: scope.Profile, RoomIDs: scope.RoomIDs}, nil
 }
+
+// RemoveRoomGrants participates in the room lifecycle transaction. A role key
+// cannot turn into a panel-wide key when its last room is removed. Keys without
+// a role keep their existing semantics across room imports and replacements.
+func (s *Store) RemoveRoomGrants(tx *gorm.DB, roomID string) error {
+	var rows []tokenRecord
+	if err := tx.Table(s.tokenTable).Select("id, data").Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		var t Token
+		if err := json.Unmarshal([]byte(row.Data), &t); err != nil {
+			return err
+		}
+		if t.Role == "" || !slices.Contains(t.RoomIDs, roomID) {
+			continue
+		}
+		t.RoomIDs = slices.DeleteFunc(t.RoomIDs, func(r string) bool { return r == roomID })
+		query := tx.Table(s.tokenTable).Where("id = ?", row.ID)
+		if len(t.RoomIDs) == 0 {
+			if err := query.Delete(&tokenRecord{}).Error; err != nil {
+				return err
+			}
+			continue
+		}
+		data, err := json.Marshal(t)
+		if err != nil {
+			return err
+		}
+		if err := query.UpdateColumn("data", string(data)).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) Revoke(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

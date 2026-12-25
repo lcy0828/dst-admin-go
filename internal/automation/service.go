@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -196,6 +197,10 @@ func (s *Service) DeleteRoomTasks(roomID string) error {
 }
 
 func (s *Service) Runs(roomID string, filter RunFilter) (RunList, error) {
+	if filter.Action != "" && !slices.ContainsFunc(ActionDefinitions(), func(def ActionDefinition) bool { return def.ID == filter.Action }) ||
+		filter.Trigger != "" && filter.Trigger != TriggerManual && filter.Trigger != TriggerSchedule {
+		return RunList{}, ErrInvalidInput
+	}
 	if filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 || (filter.Status != "" && !validRunStatus(filter.Status)) {
 		return RunList{}, ErrInvalidInput
 	}
@@ -264,6 +269,10 @@ func (s *Service) RunTask(roomID, taskID string, trigger Trigger) (jobs.Job, err
 	if err != nil {
 		return jobs.Job{}, err
 	}
+	return s.runTask(task, trigger)
+}
+
+func (s *Service) runTask(task Task, trigger Trigger) (jobs.Job, error) {
 	if trigger == TriggerSchedule {
 		if preflight, ok := s.executor.(scheduledPreflight); ok {
 			shouldRun, preflightErr := preflight.ShouldRunScheduled(context.Background(), task)
@@ -277,14 +286,14 @@ func (s *Service) RunTask(roomID, taskID string, trigger Trigger) (jobs.Job, err
 	}
 	if dependency := s.unsatisfiedDependency(task); dependency != "" {
 		now := s.now().UTC()
-		_, _ = s.store.CreateRun(Run{ID: uuid.NewString(), TaskID: task.ID, TaskName: task.Name, GroupID: task.GroupID, GroupName: task.GroupName, RoomID: task.RoomID, Action: task.Action, Trigger: trigger, Status: RunSkipped, Error: dependency, FinishedAt: &now, CreatedAt: now})
+		_, _ = s.store.CreateRun(Run{ID: uuid.NewString(), TaskID: task.ID, TaskName: task.Name, GroupID: task.GroupID, GroupName: task.GroupName, RoomID: task.RoomID, Action: task.Action, Trigger: trigger, Status: RunSkipped, SkipReason: "dependency_pending", Error: dependency, FinishedAt: &now, CreatedAt: now})
 		return jobs.Job{}, ErrDependencies
 	}
 	s.activeMu.Lock()
 	if s.active[task.ID] {
 		s.activeMu.Unlock()
 		now := s.now().UTC()
-		_, _ = s.store.CreateRun(Run{ID: uuid.NewString(), TaskID: task.ID, TaskName: task.Name, GroupID: task.GroupID, GroupName: task.GroupName, RoomID: task.RoomID, Action: task.Action, Trigger: trigger, Status: RunSkipped, Error: "上一轮仍在运行", FinishedAt: &now, CreatedAt: now})
+		_, _ = s.store.CreateRun(Run{ID: uuid.NewString(), TaskID: task.ID, TaskName: task.Name, GroupID: task.GroupID, GroupName: task.GroupName, RoomID: task.RoomID, Action: task.Action, Trigger: trigger, Status: RunSkipped, SkipReason: "already_running", Error: "上一轮仍在运行", FinishedAt: &now, CreatedAt: now})
 		return jobs.Job{}, ErrTaskRunning
 	}
 	s.active[task.ID] = true
@@ -312,6 +321,25 @@ func (s *Service) RunTask(roomID, taskID string, trigger Trigger) (jobs.Job, err
 			var executeErr error
 			retryCount := 0
 			for attempt := 0; attempt <= task.RetryTimes; attempt++ {
+				current, err := s.store.canExecute(task, trigger)
+				if err != nil {
+					executeErr = fmt.Errorf("无法核对当前任务设置，已停止执行：%w", err)
+					break
+				}
+				if !current {
+					message := "计划已暂停、修改或移除，已取消本次执行"
+					if attempt > 0 {
+						message = "计划已暂停、修改或移除，已停止重试"
+					}
+					_ = s.store.finishRun(run.ID, RunCanceled, message, executeErrorText(executeErr), "", retryCount, s.now().UTC(), task.Revision)
+					report(jobs.TargetResult{TargetID: task.ID, Status: jobs.StatusCanceled, Message: message})
+					return nil
+				}
+				if err := taskCtx.Err(); err != nil {
+					executeErr = err
+					break
+				}
+				retryCount = attempt
 				result, executeErr = s.execute(taskCtx, task, job.ID, trigger)
 				// An announcement can execute before its receipt or database write
 				// fails. Retrying the action would create a new notification and
@@ -319,7 +347,6 @@ func (s *Service) RunTask(roomID, taskID string, trigger Trigger) (jobs.Job, err
 				if executeErr == nil || task.Action == ActionNotificationSend || taskCtx.Err() != nil || attempt == task.RetryTimes {
 					break
 				}
-				retryCount++
 				timer := time.NewTimer(time.Duration(task.RetryInterval) * time.Second)
 				select {
 				case <-taskCtx.Done():
@@ -341,15 +368,14 @@ func (s *Service) RunTask(roomID, taskID string, trigger Trigger) (jobs.Job, err
 			if result.Skipped {
 				status = RunSkipped
 			}
-			errorMessage := ""
+			errorMessage := executeErrorText(executeErr)
 			if executeErr != nil {
 				status = RunFailed
-				errorMessage = executeErr.Error()
 				if errors.Is(executeErr, context.Canceled) || errors.Is(taskCtx.Err(), context.Canceled) {
 					status = RunCanceled
 				}
 			}
-			_ = s.store.FinishRun(run.ID, status, result.Message, errorMessage, retryCount, finished)
+			_ = s.store.finishRun(run.ID, status, result.Message, errorMessage, result.SkipReason, retryCount, finished, task.Revision)
 			if executeErr != nil {
 				code := "AUTOMATION_ACTION_FAILED"
 				if errors.Is(taskCtx.Err(), context.DeadlineExceeded) {
@@ -369,19 +395,34 @@ func (s *Service) RunTask(roomID, taskID string, trigger Trigger) (jobs.Job, err
 	})
 	if err != nil {
 		release()
-		_ = s.store.FinishRun(run.ID, RunFailed, "", err.Error(), 0, s.now().UTC())
+		_ = s.store.finishRun(run.ID, RunFailed, "", err.Error(), "", 0, s.now().UTC(), task.Revision)
 		return jobs.Job{}, err
 	}
 	return job, nil
 }
 
+func executeErrorText(err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
 func (s *Service) RunScheduledTask(roomID, taskID string) error {
+	return s.runScheduledTask(roomID, taskID, "")
+}
+
+func (s *Service) runScheduledTask(roomID, taskID, revision string) error {
 	task, err := s.store.Task(roomID, taskID)
 	if err != nil {
 		return err
 	}
+	// A callback from the old cron can overlap a configuration reload.
+	if !task.Enabled || revision != "" && task.Revision != revision {
+		return nil
+	}
 	if !isDefaultPlayerRefresh(task) {
-		_, err = s.RunTask(roomID, taskID, TriggerSchedule)
+		_, err = s.runTask(task, TriggerSchedule)
 		return err
 	}
 	if preflight, ok := s.executor.(scheduledPreflight); ok {
@@ -408,6 +449,9 @@ func (s *Service) RunScheduledTask(roomID, taskID string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(task.TimeoutSeconds)*time.Second)
 	defer cancel()
+	if current, err := s.store.canExecute(task, TriggerSchedule); err != nil || !current {
+		return err
+	}
 	_, executeErr := s.execute(ctx, task, "", TriggerSchedule)
 	status := RunSucceeded
 	if executeErr != nil {

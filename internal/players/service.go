@@ -223,6 +223,17 @@ func (s *Service) RefreshPresence(ctx context.Context, roomID string) (PresenceS
 }
 
 func (s *Service) Player(roomID, playerID string) (Player, error) {
+	return s.player(roomID, playerID, true)
+}
+
+// PlayerSnapshot uses the same cached observations as List with SkipAccessLists.
+// A room helper should not need access to the controller's ban storage or a
+// remote configuration read to view a player or bind an action to their ID.
+func (s *Service) PlayerSnapshot(roomID, playerID string) (Player, error) {
+	return s.player(roomID, playerID, false)
+}
+
+func (s *Service) player(roomID, playerID string, includeAccessLists bool) (Player, error) {
 	room, err := s.managedRoom(roomID)
 	if err != nil {
 		return Player{}, err
@@ -232,8 +243,8 @@ func (s *Service) Player(roomID, playerID string) (Player, error) {
 		return Player{}, ErrInvalidPlayer
 	}
 	player, err := s.store.Get(room.ID, playerID)
-	if err != nil {
-		return Player{}, err
+	if err != nil || !includeAccessLists {
+		return player, err
 	}
 	banDetails, err := s.store.Bans(room.ID)
 	if err != nil {

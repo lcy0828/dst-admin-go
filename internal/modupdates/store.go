@@ -27,6 +27,8 @@ type policyRecord struct {
 }
 
 type stateRecord struct {
+	RoomEpoch            string `gorm:"type:varchar(36)"`
+	RecentAutomationJSON string `gorm:"type:text"`
 	CheckSummaryJSON     string `gorm:"type:text"`
 	PendingUpdateJSON    string `gorm:"type:text"`
 	RoomID               string `gorm:"primary_key;type:varchar(128)"`
@@ -71,6 +73,15 @@ func (s *Store) Migrate() error {
 		return fmt.Errorf("migrate Mod update states: %w", err)
 	}
 	return nil
+}
+
+// RemoveRoom discards the previous installation plan with the room. Both
+// deletes share the catalog transaction, including on directory reuse.
+func (s *Store) RemoveRoom(tx *gorm.DB, roomID string) error {
+	if err := tx.Table(s.policyTable).Where("room_id = ?", roomID).Delete(&policyRecord{}).Error; err != nil {
+		return err
+	}
+	return tx.Table(s.stateTable).Where("room_id = ?", roomID).Delete(&stateRecord{}).Error
 }
 
 func (s *Store) Policy(roomID string) (Policy, error) {
@@ -155,11 +166,18 @@ func (s *Store) SaveState(value State) (State, error) {
 		return State{}, err
 	}
 	record.CheckSummaryJSON, record.PendingUpdateJSON = string(checkJSON), string(pendingJSON)
-	var count int
-	if err := s.db.Table(s.stateTable).Where("room_id = ?", value.RoomID).Count(&count).Error; err != nil {
-		return State{}, err
+	// Values loaded from this store are bound to one lifetime of the
+	// directory. Legacy rows have a NULL epoch until that room is removed.
+	if value.roomEpoch == nil {
+		current, err := s.State(value.RoomID)
+		if err != nil {
+			return State{}, err
+		}
+		value.roomEpoch = current.roomEpoch
 	}
-	if count == 0 {
+	if value.roomEpoch == nil {
+		record.RoomEpoch = uuid.NewString()
+		value.roomEpoch = &record.RoomEpoch
 		if err := s.db.Table(s.stateTable).Create(&record).Error; err != nil {
 			return State{}, err
 		}
@@ -174,11 +192,19 @@ func (s *Store) SaveState(value State) (State, error) {
 			"last_checked_at": record.LastCheckedAt, "prepared_at": record.PreparedAt, "empty_since": record.EmptySince,
 			"next_check_at": record.NextCheckAt, "next_action_at": record.NextActionAt, "updated_at": record.UpdatedAt,
 		}
-		if err := s.db.Table(s.stateTable).Where("room_id = ?", value.RoomID).Updates(updates).Error; err != nil {
+		if err := s.roomState(value).Updates(updates).Error; err != nil {
 			return State{}, err
 		}
 	}
-	return s.State(value.RoomID)
+	saved, err := s.State(value.RoomID)
+	if err == nil && (saved.roomEpoch == nil || *saved.roomEpoch != *value.roomEpoch) {
+		return State{}, ErrRevisionConflict
+	}
+	return saved, err
+}
+
+func (s *Store) roomState(state State) *gorm.DB {
+	return s.db.Table(s.stateTable).Where("room_id = ? AND COALESCE(room_epoch, '') = ?", state.RoomID, *state.roomEpoch)
 }
 
 func (s *Store) Schedule(now time.Time) ([]DueItem, *time.Time, error) {
@@ -194,7 +220,9 @@ func (s *Store) Schedule(now time.Time) ([]DueItem, *time.Time, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		if state.NextActionAt != nil && pendingApplyStatus(state.Status) {
+		// Also ignore orphaned deadlines written by older panel versions.
+		// Returning an ineligible apply here would starve all future checks.
+		if policyFromRecord(record).canApply() && state.PreparedAt != nil && state.NextActionAt != nil && pendingApplyStatus(state.Status) {
 			if !state.NextActionAt.After(now) {
 				due = append(due, DueItem{RoomID: record.RoomID, Action: DueApply})
 				continue
@@ -247,6 +275,7 @@ func stateFromRecord(record stateRecord) (State, error) {
 		}
 	}
 	return State{
+		roomEpoch: &record.RoomEpoch, RecentAutomation: readAttempts(record.RecentAutomationJSON),
 		CheckSummary: extra.CheckSummary, PendingUpdate: extra.PendingUpdate,
 		RoomID: record.RoomID, Status: Status(record.Status), AvailableModIDs: normalizedIDs(ids),
 		PreparedPlanHash: record.PreparedPlanHash, PublicationID: record.PublicationID,

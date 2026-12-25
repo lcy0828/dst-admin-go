@@ -56,10 +56,11 @@ func (m *MemoryTransport) Inventory(ctx context.Context, agentID string, config 
 	}
 	now := m.now().UTC()
 	return shared.RuntimeInventoryReport{
-		ProtocolVersion: shared.RuntimeInventoryProtocolVersion,
-		ObservedAt:      now,
-		CPU:             shared.CPUInventory{LogicalProcessors: 16, PhysicalCores: 8, PhysicalCoreSource: "test"},
-		Memory:          shared.MemoryInventory{TotalBytes: 8 * 1024 * 1024 * 1024, UsedBytes: 3 * 1024 * 1024 * 1024, AvailableBytes: 5 * 1024 * 1024 * 1024},
+		ProtocolVersion:  shared.RuntimeInventoryProtocolVersion,
+		RoomScanComplete: true,
+		ObservedAt:       now,
+		CPU:              shared.CPUInventory{LogicalProcessors: 16, PhysicalCores: 8, PhysicalCoreSource: "test"},
+		Memory:           shared.MemoryInventory{TotalBytes: 8 * 1024 * 1024 * 1024, UsedBytes: 3 * 1024 * 1024 * 1024, AvailableBytes: 5 * 1024 * 1024 * 1024},
 		Installation: shared.RuntimeInstallationReport{
 			ID: config.InstallationID, DisplayName: config.DisplayName, SavePath: config.SavePath, ServerPath: config.ServerPath,
 			ServerMode: config.ServerMode, SavePathOK: true, ServerPathOK: true,

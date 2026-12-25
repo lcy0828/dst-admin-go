@@ -44,13 +44,27 @@ func (h *AIHandler) taskProtocol(c *gin.Context) {
 		profile = aicontrol.ProfilePanelManage
 	}
 	features := []string{"task-tools", "typed-task-parameters", "prepared-tasks", "original-result-recovery", "capability-revisions"}
-	if c.GetHeader("Authorization") != "" && !p.Restricted() {
+	response := gin.H{"protocolVersions": []int{1, 2}, "preferredVersion": 2, "capabilityContractVersions": []int{1}, "profile": profile, "roomIds": p.RoomIDs, "roomId": p.RoomID}
+	if p.Role != "" {
+		features = append(features, "room-role-grants-v1")
+	} else if c.GetHeader("Authorization") != "" && !p.Restricted() {
 		// Advertise the gateway only to credentials it accepts; a plugin that
 		// negotiates it routes every shortcut read there without a fallback.
 		features = append(features, "companion-gateway-v1")
+		enabled, private, supported, err := h.service.PlayerPrivacy()
+		if err != nil {
+			aiFailure(c, aicontrol.ErrUnavailable)
+			return
+		}
+		if supported {
+			features = append(features, "player-self-v1", "player-self-check-v1")
+			response["selfEnabledRoomIds"] = enabled
+			response["selfOnlyRoomIds"] = private
+		}
 	}
 	c.Header("Cache-Control", "no-store")
-	Success(c, 200, gin.H{"protocolVersions": []int{1, 2}, "preferredVersion": 2, "capabilityContractVersions": []int{1}, "profile": profile, "roomIds": p.RoomIDs, "roomId": p.RoomID, "features": features})
+	response["features"] = features
+	Success(c, 200, response)
 }
 
 // This trusted plugin transport is intentionally excluded from model/MCP tools.

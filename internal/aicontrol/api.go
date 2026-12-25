@@ -174,6 +174,10 @@ func (s *Service) discoverFor(p Principal, raw json.RawMessage) (json.RawMessage
 			item["inputSchema"] = input
 			item["outputSchema"] = receiptOutputSchema()
 		}
+		if _, help := roleOperationHelp(p, op.ToolName()); help != "" {
+			item["purpose"], item["summary"] = help, help
+			delete(item, "description")
+		}
 		if in.IncludeResultSchema {
 			contract, err := op.ResultSchema()
 			if err != nil {

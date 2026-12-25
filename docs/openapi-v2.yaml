@@ -541,7 +541,7 @@ paths:
         profile: panel-manage
         category: status
       x-dst-intent:
-        purpose: "创建有名称和有效期的管理员 API/MCP 接入凭据，明文只返回一次；AI 通道保护私密结果，不提供自定义只读权限。"
+        purpose: "创建有名称和有效期的管理员 API/MCP 接入凭据，明文只返回一次；可叠加房间角色或自定义操作限制，仅缩小原有权限。"
         actions: ["创建 MCP 密钥", "添加外部 AI 接入令牌"]
         queries: ["给外部 AI 客户端创建一把接入密钥", "创建一个有有效期的 MCP 凭据"]
         terms: ["MCP", "接入密钥", "令牌", "有效期"]
@@ -627,6 +627,78 @@ paths:
             text/event-stream:
               schema: { type: string }
         "429": { description: At most two active AI requests are allowed }
+  /system/members:
+    get:
+      tags: [Auth]
+      operationId: listPanelMembers
+      summary: List panel accounts, available permissions and role presets for the owner
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: read }
+      responses:
+        "200": { description: Accounts and grant catalog, content: { application/json: { schema: { $ref: "#/components/schemas/MemberListEnvelope" } } } }
+        "403": { description: Requires an interactive owner session }
+    post:
+      tags: [Auth]
+      operationId: createPanelMember
+      summary: Create a room-scoped panel login as the owner
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: write }
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/MemberCreate" } } } }
+      responses:
+        "201": { description: Member created, content: { application/json: { schema: { $ref: "#/components/schemas/MemberEnvelope" } } } }
+        "403": { description: Requires an interactive owner session }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /system/members/{memberId}:
+    parameters: [{ name: memberId, in: path, required: true, schema: { type: integer, minimum: 1 } }]
+    put:
+      tags: [Auth]
+      operationId: updatePanelMember
+      summary: Replace a member's grants or password and revoke their sessions
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: write }
+      parameters: [{ $ref: "#/components/parameters/CSRFToken" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/MemberUpdate" } } } }
+      responses:
+        "200": { description: Member updated, content: { application/json: { schema: { $ref: "#/components/schemas/MemberEnvelope" } } } }
+        "403": { description: Requires an interactive owner session }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+    delete:
+      tags: [Auth]
+      operationId: deletePanelMember
+      summary: Delete a member account and revoke its sessions
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: write }
+      parameters:
+        - { $ref: "#/components/parameters/CSRFToken" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { name: revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: Member deleted, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { deleted: { type: boolean } } } } } } } }
+        "403": { description: Requires an interactive owner session }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+  /system/operation-records:
+    get:
+      tags: [Auth]
+      operationId: listPanelOperationRecords
+      summary: Review administrative actions and current job outcomes as the owner
+      x-dst-panel-only: true
+      x-dst-access: { profile: panel-manage, category: status, access: read }
+      parameters:
+        - { name: actor, in: query, schema: { type: string, maxLength: 512 } }
+        - { name: roomId, in: query, schema: { type: string, maxLength: 512 } }
+        - { name: source, in: query, schema: { type: string, enum: [panel, mcp, astrbot, ai] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
+      responses:
+        "200": { description: Most recent operations first, content: { application/json: { schema: { $ref: "#/components/schemas/OperationRecordsEnvelope" } } } }
+        "403": { description: Requires an interactive owner session }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
   /auth/session:
     get:
       tags: [Auth]
@@ -653,7 +725,7 @@ paths:
         category: status
       x-dst-transport: identity
       security: []
-      summary: Create the single administrator on first run
+      summary: Create the panel owner on first run
       requestBody:
         required: true
         content:
@@ -684,7 +756,7 @@ paths:
         category: status
       x-dst-transport: identity
       security: []
-      summary: Create an administrator session
+      summary: Create an owner or member session
       requestBody:
         required: true
         content:
@@ -8147,14 +8219,14 @@ paths:
         terms: ["在线玩家", "角色状态", "历史玩家", "Klei ID", "玩家记录"]
         resultNotes: "accessListsAvailable=false 时管理名单未确认；accessListsState 区分未授权读取、未请求、已取得和来源不可用。未读取名单时 banned=false 或封禁数0不能解释为确认未封禁。普通玩家查询不需要管理名单。房间在线人数按真实连接 ID 去重，包括选角、加载与迁移。localEntity 是采样时的本地实体证据，缺失表示旧采集端未声明。worldConfirmed=false 时 worldId/worldName 仅为最后确认的位置，不可当作当前位置。只有多个新鲜本地实体才构成 presenceConflict；集群名单重复不构成分片冲突。"
       summary: List online and recorded players with optional management-list information
-      description: Ordinary player queries may omit includeAccessLists. Game-read and game-manage callers then receive base player observations without management lists; an explicit true is denied. Panel administrators retain their existing default of including lists. Room authorization always applies.
+      description: Ordinary player queries may omit includeAccessLists. Members, role keys, game-read and game-manage callers receive base player observations without management lists by default and cannot request true. The owner and panel-management keys without roles retain their existing default of including lists. Room authorization always applies.
       parameters:
         - { name: scope, in: query, description: Current save records by default; history reads archived previous or unverified save records without game actions, schema: { type: string, enum: [current, history], default: current } }
         - { name: query, in: query, schema: { type: string, maxLength: 128 } }
         - { name: status, in: query, schema: { type: string, enum: [online, offline] } }
         - { name: worldId, in: query, schema: { type: string } }
         - { name: prefab, in: query, schema: { type: string, maxLength: 128 } }
-        - { name: includeAccessLists, in: query, description: "Optional management-list read. Omission defaults to false for game-read/game-manage and true for panel administrators. Explicit true requires panel-management permission. False skips Runtime access-list and controller ban-detail reads. No identity-independent default applies.", schema: { type: boolean } }
+        - { name: includeAccessLists, in: query, description: "Optional management-list read. Omission defaults to false for members, role keys and game-read/game-manage. Only the owner or panel-management keys without roles can request true and default to true. False skips Runtime access-list and controller ban-detail reads. No identity-independent default applies.", schema: { type: boolean } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
@@ -8975,9 +9047,9 @@ paths:
         profile: panel-manage
         category: status
       x-dst-intent:
-        purpose: "翻查自动化任务的执行历史记录，支持按条件筛选和翻页，用来确认某次定时重启或备份到底跑没跑、成功还是失败。"
+        purpose: "按动作、触发方式或时间翻查自动化执行记录，确认定时更新、重启或备份是否执行、为什么跳过。"
         actions: ["查看自动化任务执行历史", "按任务或时间筛选运行记录", "翻页查看历次执行结果"]
-        queries: ["昨晚的定时重启到底跑了没有，翻下执行记录", "自动备份任务昨天成功了吗，查下运行历史"]
+        queries: ["昨晚的定时重启到底跑了没有，翻下执行记录", "自动备份任务昨天成功了吗，查下运行历史", "为什么无人时没自动更新游戏"]
         terms: ["执行记录", "运行历史", "定时任务", "任务状态"]
       summary: List automation execution history with supported filters and pagination
       description: >-
@@ -8985,6 +9057,8 @@ paths:
       parameters:
         - { name: taskId, in: query, schema: { type: string } }
         - { name: groupId, in: query, schema: { type: string } }
+        - { name: action, in: query, schema: { $ref: "#/components/schemas/AutomationAction" } }
+        - { name: trigger, in: query, schema: { type: string, enum: [manual, schedule] } }
         - { name: status, in: query, schema: { $ref: "#/components/schemas/AutomationRunStatus" } }
         - { name: startDate, in: query, schema: { type: string, format: date } }
         - { name: endDate, in: query, schema: { type: string, format: date } }
@@ -10512,6 +10586,196 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/UnprocessableEntity" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /rooms/{roomId}/player-self:
+    parameters:
+      - { $ref: "#/components/parameters/RoomID" }
+    get:
+      tags: [Players]
+      operationId: getRoomPlayerSelfService
+      summary: View player bindings and whitelist applications
+      x-dst-panel-only: true
+      description: Requires an interactive owner session on the controlling panel.
+      x-dst-access: { profile: panel-manage, category: players, access: read }
+      responses:
+        "200":
+          description: Request processed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, error, meta]
+                properties:
+                  data: { $ref: "#/components/schemas/PlayerSelfDashboard" }
+                  error: { type: 'null' }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "429": { description: Too many requests }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    put:
+      tags: [Players]
+      operationId: updateRoomPlayerSelfService
+      summary: Set room player self-service and group privacy
+      x-dst-panel-only: true
+      description: Requires an interactive owner session on the controlling panel.
+      x-dst-access: { profile: panel-manage, category: players, access: write }
+      parameters:
+        - { $ref: "#/components/parameters/CSRFToken" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PlayerSelfSettings" } } } }
+      responses:
+        "200":
+          description: Request processed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, error, meta]
+                properties:
+                  data: { $ref: "#/components/schemas/PlayerSelfSettings" }
+                  error: { type: 'null' }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "429": { description: Too many requests }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /rooms/{roomId}/player-self/bindings/{bindingId}:
+    parameters:
+      - { $ref: "#/components/parameters/RoomID" }
+      - { name: bindingId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [Players]
+      operationId: revokeRoomPlayerBinding
+      summary: Unlink a verified game identity without changing the whitelist
+      x-dst-panel-only: true
+      description: Requires an interactive owner session on the controlling panel.
+      x-dst-access: { profile: panel-manage, category: players, access: write }
+      parameters:
+        - { $ref: "#/components/parameters/CSRFToken" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200":
+          description: Request processed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, error, meta]
+                properties:
+                  data: { $ref: "#/components/schemas/PlayerSelfDeleted" }
+                  error: { type: 'null' }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "429": { description: Too many requests }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /rooms/{roomId}/player-self/applications/{applicationId}/review:
+    parameters:
+      - { $ref: "#/components/parameters/RoomID" }
+      - { name: applicationId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Players]
+      operationId: reviewRoomWhitelistApplication
+      summary: Review one whitelist request and preserve other access lists
+      x-dst-panel-only: true
+      description: Requires an interactive owner session on the controlling panel.
+      x-dst-access: { profile: panel-manage, category: players, access: write }
+      parameters:
+        - { $ref: "#/components/parameters/CSRFToken" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PlayerSelfReview" } } } }
+      responses:
+        "200":
+          description: Request processed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, error, meta]
+                properties:
+                  data: { $ref: "#/components/schemas/PlayerSelfApplication" }
+                  error: { type: 'null' }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "429": { description: Too many requests }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /rooms/{roomId}/bot/player-self:
+    parameters:
+      - { $ref: "#/components/parameters/RoomID" }
+    post:
+      tags: [Players]
+      operationId: invokePlayerSelfService
+      summary: Private companion player self-service transport
+      x-dst-transport: identity
+      description: Only a trusted private bot with an unrestricted panel credential may submit the authenticated platform identity. Never expose this transport as a model tool. All private reads are bound to the verified player. A playerId can be supplied only for a whitelist application. Recheck status instead of resending an uncertain request.
+      x-dst-access: { profile: panel-manage, category: players, access: write }
+      parameters:
+        - { $ref: "#/components/parameters/CSRFToken" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PlayerSelfInput" } } } }
+      responses:
+        "200":
+          description: Request processed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, error, meta]
+                properties:
+                  data: { $ref: "#/components/schemas/PlayerSelfResult" }
+                  error: { type: 'null' }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "429": { description: Too many requests }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /rooms/{roomId}/bot/player-self/check:
+    parameters:
+      - { $ref: "#/components/parameters/RoomID" }
+    post:
+      tags: [Players]
+      operationId: reportPlayerSelfCheck
+      summary: Report a private companion group check
+      x-dst-transport: identity
+      description: Only for trusted companions after negotiating player-self-check-v1 with an unrestricted panel credential. Report effective group settings and the latest platform receipts within 24 hours. Never submit identifiers or text. A receipt is not proof of delivery to a person. This operation does not send messages or change settings.
+      x-dst-access: { profile: panel-manage, category: players, access: write }
+      parameters:
+        - { $ref: "#/components/parameters/CSRFToken" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CompanionCheckInput" } } } }
+      responses:
+        "200":
+          description: Observation received
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, error, meta]
+                properties:
+                  data:
+                    type: object
+                    required: [receivedAt]
+                    properties:
+                      receivedAt: { type: string, format: date-time }
+                  error: { type: 'null' }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /bot/gateway:
     post:
       tags: [AI]
@@ -10543,6 +10807,7 @@ paths:
                     writes: {type: array, maxItems: 256, items: {type: string, minLength: 1, maxLength: 255}}
                     deny: {type: array, maxItems: 256, items: {type: string, minLength: 1, maxLength: 255}}
                     workbench: {type: string, enum: [off, standard, all], default: off}
+                    member: {type: boolean, description: Apply ordinary member privacy limits even when a custom group role has some write permissions}
                     panelWide: {type: boolean, default: false, description: 由可信适配器验证的面板维护者全局管理授权；不会移除房间过滤}
                 mode: {type: string, enum: [find, read, run, execute, result, recover, resource]}
                 query: {type: string, maxLength: 256}
@@ -11956,6 +12221,128 @@ components:
         data: {$ref: '#/components/schemas/BotTaskResponse'}
         error: {type: [object, 'null']}
         meta: {$ref: '#/components/schemas/Meta'}
+    PlayerSelfSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, selfOnly, revision]
+      properties:
+        enabled: { type: boolean }
+        selfOnly: { type: boolean, description: Limit personal queries for ordinary group members to their own verified player }
+        revision: { type: integer, minimum: 0 }
+    PlayerSelfReview:
+      type: object
+      additionalProperties: false
+      required: [approve]
+      properties:
+        approve: { type: boolean, description: On an uncertain application approval only checks the current whitelist }
+    PlayerSelfDeleted:
+      type: object
+      properties:
+        deleted: { type: boolean }
+    PlayerSelfBinding:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        playerId: { type: string }
+        playerName: { type: string }
+        actorHint: { type: string }
+        boundAt: { type: string, format: date-time }
+    PlayerSelfApplication:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        playerId: { type: string }
+        actorHint: { type: string }
+        reason: { type: string, maxLength: 160 }
+        verified: { type: boolean, description: Had a matching verified binding when submitted }
+        status: { type: string, enum: [pending, processing, approved, rejected, uncertain] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PlayerSelfDashboard:
+      type: object
+      properties:
+        settings: { $ref: "#/components/schemas/PlayerSelfSettings" }
+        bindings: { type: array, items: { $ref: "#/components/schemas/PlayerSelfBinding" } }
+        applications: { type: array, items: { $ref: "#/components/schemas/PlayerSelfApplication" } }
+        checks:
+          type: object
+          description: Optional controller settings and most recent administrator check. Omitted when unavailable. The observation is per room for the last group to check, not a live connection test. It expires after 24 hours, restart or credential revocation.
+          required: [apiEnabled, fullKeyAvailable, activityEnabled]
+          properties:
+            apiEnabled: { type: boolean }
+            fullKeyAvailable: { type: boolean }
+            activityEnabled: { type: boolean }
+            latest:
+              allOf:
+                - { $ref: "#/components/schemas/CompanionCheckFields" }
+                - type: object
+                  required: [receivedAt]
+                  properties:
+                    receivedAt: { type: string, format: date-time }
+    CompanionCheckInput:
+      allOf:
+        - { $ref: "#/components/schemas/CompanionCheckFields" }
+      unevaluatedProperties: false
+    CompanionDelivery:
+      type: string
+      enum: [none, sent, not_sent, unknown, sending, expired]
+    CompanionCheckFields:
+      type: object
+      if: { properties: { broadcastEnabled: { const: false } } }
+      then: { properties: { chatEnabled: { const: false }, maintenanceEnabled: { const: false } } }
+      required: [pluginVersion, queriesEnabled, broadcastEnabled, maintenanceEnabled, chatEnabled, lastDelivery, privateDelivery]
+      properties:
+        pluginVersion: { type: string, pattern: '^v?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$' }
+        queriesEnabled: { type: boolean }
+        broadcastEnabled: { type: boolean }
+        maintenanceEnabled: { type: boolean }
+        chatEnabled: { type: boolean }
+        lastDelivery: { $ref: "#/components/schemas/CompanionDelivery" }
+        privateDelivery: { $ref: "#/components/schemas/CompanionDelivery" }
+    PlayerSelfInput:
+      type: object
+      additionalProperties: false
+      required: [identity, action]
+      properties:
+        identity: { type: array, minItems: 4, maxItems: 4, items: { type: string, minLength: 1, maxLength: 255 }, description: Platform and bot and conversation and sender from the trusted adapter }
+        action: { type: string, enum: [status, challenge, cancel, verify, unlink, apply, profile, activity, deaths, inventory] }
+        bindingId: { type: string, format: uuid, description: Required for unlink only }
+        playerId: { type: string, maxLength: 67, description: Optional game ID for an unverified whitelist application only }
+        reason: { type: string, maxLength: 160, description: Whitelist application only }
+        days: { type: integer, minimum: 1, maximum: 30, default: 7, description: Activity or death history only }
+        sourceId: { type: string, pattern: '^[0-9a-f]{64}$', description: Selected inventory source. Requires the matching worldId. }
+        worldId: { type: string, maxLength: 255, description: Selected inventory world. Only accepted with sourceId. }
+    PlayerSelfResult:
+      type: object
+      description: Status and profile return only the calling player's data. Challenge codes must be sent privately. Inventory uses PlayerInventory. Verification and application return PlayerSelfBinding and PlayerSelfApplication respectively.
+      anyOf:
+        - { $ref: "#/components/schemas/PlayerSelfDeleted" }
+        - { $ref: "#/components/schemas/PlayerSelfBinding" }
+        - { $ref: "#/components/schemas/PlayerSelfApplication" }
+        - { $ref: "#/components/schemas/PlayerInventory" }
+        - type: object
+          properties:
+            settings: { $ref: "#/components/schemas/PlayerSelfSettings" }
+            binding: { $ref: "#/components/schemas/PlayerSelfBinding" }
+            application: { $ref: "#/components/schemas/PlayerSelfApplication" }
+            challengeExpiresAt: { type: string, format: date-time }
+            code: { type: string }
+            expiresAt: { type: string, format: date-time }
+            player: { $ref: "#/components/schemas/Player" }
+            days: { type: integer }
+            partial: { type: boolean, description: Incomplete coverage or retention for this period }
+            hasMore: { type: boolean, description: More matching events exist than the 20 returned }
+            enabled: { type: boolean }
+            items:
+              type: array
+              items:
+                type: object
+                properties:
+                  kind: { type: string }
+                  at: { type: string, format: date-time }
+                  worldName: { type: string }
+                  prefab: { type: string }
+                  count: { type: integer }
     BotProtocolEnvelope:
       type: object
       required: [data, error, meta]
@@ -11971,6 +12358,8 @@ components:
             roomIds: {type: array, nullable: true, items: {type: string}}
             roomId: {type: string}
             features: {type: array, items: {type: string}}
+            selfEnabledRoomIds: {type: array, items: {type: string}}
+            selfOnlyRoomIds: {type: array, items: {type: string}}
         error: {type: [object, 'null']}
         meta: {$ref: '#/components/schemas/Meta'}
     EntitySpawnEnvelope:
@@ -13099,10 +13488,14 @@ components:
             items: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/Player" } }
     AITokenInput:
       type: object
+      additionalProperties: false
+      description: Provide role and at least one room to apply room grants. Custom permissions require a role. The selected profile still limits access.
       required: [name, days]
       properties:
+        role: { $ref: "#/components/schemas/MemberRole" }
+        permissions: { $ref: "#/components/schemas/RoomPermissions" }
         profile: { type: string, enum: [game-read, game-manage, panel-manage], default: panel-manage, description: Executable server capability preset. Existing tokens retain panel-manage compatibility. }
-        roomIds: { type: array, maxItems: 64, items: { type: string, minLength: 1, maxLength: 255 }, description: Required nonempty for game profiles. Empty grants all rooms only with panel-manage. }
+        roomIds: { type: array, maxItems: 64, items: { type: string, minLength: 1, maxLength: 255 }, description: Required nonempty for game profiles and for any member role. Role grants only narrow the selected profile. Empty grants all rooms only with panel-manage. }
         name: { type: string, minLength: 1, maxLength: 100 }
         days: { type: integer, minimum: 1, maximum: 365 }
     AIChatInput:
@@ -13510,6 +13903,117 @@ components:
           type: boolean
           default: true
           description: False creates a browser-session cookie; omission preserves existing persistent-cookie behavior.
+    MemberRole:
+      type: string
+      enum: [viewer, moderator, admin]
+      description: Room permission preset. With an API token this can only narrow its original profile.
+    RoomPermissions:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { type: string }
+      description: Explicit grants from listPanelMembers. On creation or role change, omit for role defaults. On update with the same role, omission preserves current grants. Include room.view and also players.view for any player actions.
+    MemberCreate:
+      type: object
+      additionalProperties: false
+      required: [username, password, role, roomIds, disabled]
+      properties:
+        password: { type: string, writeOnly: true, minLength: 6, maxLength: 72 }
+        username: { type: string, minLength: 1, maxLength: 128 }
+        role: { $ref: "#/components/schemas/MemberRole" }
+        roomIds: { type: array, minItems: 1, maxItems: 64, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 512 } }
+        permissions: { $ref: "#/components/schemas/RoomPermissions" }
+        disabled: { type: boolean }
+    MemberUpdate:
+      type: object
+      additionalProperties: false
+      required: [username, role, roomIds, disabled, revision]
+      properties:
+        password: { type: string, writeOnly: true, maxLength: 72, description: Omit or leave empty to keep the current password }
+        revision: { type: integer, minimum: 1 }
+        username: { type: string, minLength: 1, maxLength: 128 }
+        role: { $ref: "#/components/schemas/MemberRole" }
+        roomIds: { type: array, minItems: 1, maxItems: 64, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 512 } }
+        permissions: { $ref: "#/components/schemas/RoomPermissions" }
+        disabled: { type: boolean }
+    PanelMember:
+      type: object
+      required: [id, username, role, roomIds, permissions, disabled, revision]
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        role: { type: string, enum: [owner, admin, moderator, viewer] }
+        roomIds: { type: array, items: { type: string } }
+        permissions: { type: array, items: { type: string } }
+        disabled: { type: boolean }
+        revision: { type: integer }
+    MemberEnvelope:
+      type: object
+      properties:
+        data: { $ref: "#/components/schemas/PanelMember" }
+    MemberListEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            items: { type: array, items: { $ref: "#/components/schemas/PanelMember" } }
+            passwordPolicy:
+              type: object
+              properties:
+                minimumLength: { type: integer }
+                maximumBytes: { type: integer }
+                requireComplexity: { type: boolean }
+            roles:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { $ref: "#/components/schemas/MemberRole" }
+                  permissions: { $ref: "#/components/schemas/RoomPermissions" }
+            permissions:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string }
+                  label: { type: string }
+                  labelEn: { type: string }
+                  profiles:
+                    type: array
+                    items: { type: string, enum: [game-read, game-manage, panel-manage] }
+                    description: Key profiles that support at least one operation in this grant.
+    OperationRecordsEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            total: { type: integer }
+            offset: { type: integer }
+            limit: { type: integer }
+            items:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: integer }
+                  createdAt: { type: string, format: date-time }
+                  actor: { type: string }
+                  actorId: { type: string }
+                  role: { type: string }
+                  source: { type: string, enum: [panel, mcp, astrbot, ai] }
+                  roomId: { type: string }
+                  operationId: { type: string }
+                  action: { type: string }
+                  target: { type: string }
+                  status: { type: integer, description: HTTP result. A 202 is acceptance only. }
+                  code: { type: string }
+                  requestId: { type: string }
+                  replayed: { type: boolean }
+                  jobId: { type: string }
+                  jobStatus: { type: string }
+                  jobOutcome: { type: string, enum: [pending, full, partial, none] }
     Admin:
       type: object
       additionalProperties: false
@@ -13519,6 +14023,9 @@ components:
           type: integer
         username:
           type: string
+        role: { type: string, enum: [owner, admin, moderator, viewer] }
+        roomIds: { type: array, items: { type: string } }
+        permissions: { type: array, items: { type: string } }
     SessionState:
       type: object
       required: [authenticated, setupRequired, preferences]
@@ -17749,6 +18256,17 @@ components:
       additionalProperties: false
       required: [roomId, status, availableModIds, onlinePlayers, staleOnlinePlayers, presenceFresh, updatedAt]
       properties:
+        recentAutomation:
+          type: array
+          maxItems: 3
+          description: Most recent completed automatic attempts in this room, newest first. Does not include manual checks or manual activation.
+          items:
+            type: object
+            required: [action, result, finishedAt]
+            properties:
+              action: { type: string, enum: [check, apply] }
+              result: { type: string, enum: [up_to_date, available, waiting_for_players, presence_unknown, scheduled, loaded, prepared, failed, canceled, blocked, busy, unconfirmed] }
+              finishedAt: { type: string, format: date-time }
         checkSummary: { $ref: "#/components/schemas/ModUpdateCheck" }
         pendingUpdate: { $ref: "#/components/schemas/ModPendingUpdate" }
         roomId: { type: string }
@@ -18583,6 +19101,7 @@ components:
         action: { $ref: "#/components/schemas/AutomationAction" }
         trigger: { type: string, enum: [manual, schedule] }
         status: { $ref: "#/components/schemas/AutomationRunStatus" }
+        skipReason: { type: string, enum: [players_online, presence_unknown, blocked, up_to_date, already_running, dependency_pending], description: Optional reason when a run was skipped. Older entries may only have output text. }
         jobId: { type: string, format: uuid }
         output: { type: string }
         error: { type: string }
@@ -20321,6 +20840,7 @@ components:
         cpu: { $ref: "#/components/schemas/AgentInventoryCPU" }
         memory: { $ref: "#/components/schemas/AgentInventoryMemory" }
         installation: { $ref: "#/components/schemas/AgentRuntimeInstallationInventory" }
+        room_scan_complete: { type: boolean, description: "Only true confirms a full scan of rooms and worlds. Missing on older Agents or when the scan was incomplete." }
         rooms: { type: array, items: { $ref: "#/components/schemas/AgentRoomInventory" } }
         processes: { type: array, items: { $ref: "#/components/schemas/AgentShardProcessInventory" } }
         warnings: { type: array, items: { type: string } }

@@ -14,8 +14,8 @@ func runtimeCatalogSource(targetID string, online, stale bool, roomDirectory str
 	return RuntimeCatalogSource{
 		TargetID: targetID, Online: online, Available: true, Stale: stale, ObservedAt: now,
 		Inventory: shared.RuntimeInventoryReport{
-			ObservedAt: now,
-			Rooms:      []shared.RoomInventoryReport{{Directory: roomDirectory, Name: "远程生存服", Shards: shards}},
+			ObservedAt: now, RoomScanComplete: true, Installation: shared.RuntimeInstallationReport{SavePathOK: true},
+			Rooms: []shared.RoomInventoryReport{{Directory: roomDirectory, Name: "远程生存服", Shards: shards}},
 		},
 	}
 }

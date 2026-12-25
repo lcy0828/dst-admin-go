@@ -43,7 +43,7 @@ func (s *Service) validateQuery(room string, q Query) error {
 	}
 	return nil
 }
-func (s *Store) filtered(room string, q Query, c Settings) *gorm.DB {
+func (s *Store) filtered(room string, q Query, c Settings, personal bool) *gorm.DB {
 	cutoff := s.now().UTC().Add(-time.Duration(c.RetentionDays) * 24 * time.Hour)
 	if q.From.After(cutoff) {
 		cutoff = q.From
@@ -52,7 +52,11 @@ func (s *Store) filtered(room string, q Query, c Settings) *gorm.DB {
 	if !q.To.IsZero() {
 		db = db.Where("occurred_at <= ?", q.To)
 	}
-	if q.UserID != "" {
+	if personal {
+		// Apply before LIMIT, so busy position streams and collection markers
+		// never displace meaningful recent activity or affect pagination.
+		db = db.Where("user_id = ? AND kind IN (?)", q.UserID, personalKinds)
+	} else if q.UserID != "" {
 		db = db.Where("(user_id = ? OR kind IN (?))", q.UserID, []string{"collection.gap", "collection.instance"})
 	}
 	if q.WorldID != "" {
@@ -68,6 +72,25 @@ func (s *Store) filtered(room string, q Query, c Settings) *gorm.DB {
 	return db
 }
 func (s *Service) Events(room string, q Query) (Page, error) {
+	return s.eventPage(room, q, false)
+}
+
+// PersonalEvents returns the verified player's action summary. The caller
+// resolves UserID from the room binding. Coverage remains a per-world signal.
+func (s *Service) PersonalEvents(room string, q Query) (Page, error) {
+	if q.UserID == "" || q.Projection != "" || q.Kind == "position" || strings.HasPrefix(q.Kind, "collection.") {
+		return Page{}, ErrInvalid
+	}
+	return s.eventPage(room, q, true)
+}
+
+var personalKinds = []string{
+	"player.joined", "player.left", "player.death", "player.respawned",
+	"action.pickup", "action.drop", "action.harvest", "action.eat", "action.build_item", "action.build_structure", "action.work",
+	"combat.attack", "combat.received", "combat.kill",
+}
+
+func (s *Service) eventPage(room string, q Query, personal bool) (Page, error) {
 	result := Page{Items: []Event{}, Limit: q.Limit}
 	if result.Limit == 0 {
 		result.Limit = 100
@@ -83,7 +106,10 @@ func (s *Service) Events(room string, q Query) (Page, error) {
 	if q.Projection != "" {
 		fingerprint = identity(fingerprint, q.Projection)
 	}
-	db := s.store.filtered(room, q, c)
+	if personal {
+		fingerprint = identity(fingerprint, "personal")
+	}
+	db := s.store.filtered(room, q, c, personal)
 	if q.Projection == "compact" {
 		// NULL denotes old rows. Preserve their points without manufacturing
 		// continuity metadata or scanning/migrating all history on upgrade.
@@ -113,6 +139,12 @@ func (s *Service) Events(room string, q Query) (Page, error) {
 		if err := json.Unmarshal([]byte(row.Value), &event); err != nil {
 			return result, err
 		}
+		if personal {
+			if event.RoomID != room || event.UserID != q.UserID || event.WorldID != row.WorldID || event.Kind != row.Kind || event.ID != row.ID {
+				return Page{}, ErrInvalid
+			}
+			event = personalSummary(event)
+		}
 		result.Items = append(result.Items, event)
 	}
 	if result.HasMore && len(rows) > 0 {
@@ -122,6 +154,26 @@ func (s *Service) Events(room string, q Query) (Page, error) {
 	}
 	result.Coverage, err = s.coverage(room, q)
 	return result, err
+}
+
+// Don't expose coordinates, session identifiers or arbitrary target metadata
+// to the self-service channel. A merged action count is not a stack quantity.
+func personalSummary(e Event) Event {
+	fields := EventFields{}
+	if prefab, ok := e.Fields["targetPrefab"].(string); ok && tokenPattern.MatchString(prefab) && !actorPattern.MatchString(prefab) {
+		fields["targetPrefab"] = prefab
+	}
+	var key string
+	switch {
+	case strings.HasPrefix(e.Kind, "action."):
+		key = "count"
+	case e.Kind == "combat.attack" || e.Kind == "combat.received":
+		key = "hits"
+	}
+	if n, ok := e.Fields[key].(float64); key != "" && ok && n > 0 && n <= 1e15 && math.Trunc(n) == n {
+		fields[key] = n
+	}
+	return Event{ID: e.ID, RoomID: e.RoomID, UserID: e.UserID, WorldID: e.WorldID, Kind: e.Kind, OccurredAt: e.OccurredAt, Fields: fields}
 }
 
 // Trajectory returns sampled positions and collection boundaries. Missing samples
@@ -150,7 +202,7 @@ func (s *Service) Combat(room string, q Query) (CombatResult, error) {
 	}
 	q.Kind = "combat."
 	var rows []eventRecord
-	if err := s.store.filtered(room, q, c).Order("occurred_at DESC, id DESC").Limit(2001).Find(&rows).Error; err != nil {
+	if err := s.store.filtered(room, q, c, false).Order("occurred_at DESC, id DESC").Limit(2001).Find(&rows).Error; err != nil {
 		return result, err
 	}
 	result.Truncated = len(rows) > 2000

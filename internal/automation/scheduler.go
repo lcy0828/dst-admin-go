@@ -96,11 +96,11 @@ func (s *Scheduler) build() (*cron.Cron, error) {
 		if !room.Managed {
 			continue
 		}
-		taskID, roomID := task.ID, task.RoomID
+		taskID, roomID, revision := task.ID, task.RoomID, task.Revision
 		spec := "CRON_TZ=" + task.Timezone + " " + task.Schedule
 		if _, err := engine.AddFunc(spec, func() {
-			if runErr := s.service.RunScheduledTask(roomID, taskID); runErr != nil &&
-				!errors.Is(runErr, ErrNoRunningWorlds) && !errors.Is(runErr, ErrTaskRunning) {
+			if runErr := s.service.runScheduledTask(roomID, taskID, revision); runErr != nil &&
+				!errors.Is(runErr, ErrNoRunningWorlds) && !errors.Is(runErr, ErrTaskRunning) && !errors.Is(runErr, ErrTaskNotFound) {
 				log.Printf("[AutomationScheduler] room=%s task=%s: %v", roomID, taskID, runErr)
 			}
 		}); err != nil {

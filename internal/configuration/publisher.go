@@ -145,10 +145,12 @@ func (p *RemotePublisher) Publish(ctx context.Context, request PublicationReques
 	}
 	defer func() { _ = p.leases.Release(lease) }()
 	started := make([]publicationTarget, 0, len(targets))
-	crossMachine := publicationCrossesMachines(targets)
+	// Only cluster.ini needs per-target shard rendering. Access lists and
+	// other shared files must publish unchanged even on split deployments.
+	renderCluster := request.Scope == PublicationShared && containsPublicationFile(request.Files, "cluster.ini") && publicationCrossesMachines(targets)
 	for index, target := range targets {
 		var currentCluster []byte
-		if crossMachine && request.Scope == PublicationShared && containsPublicationFile(request.Files, "cluster.ini") {
+		if renderCluster {
 			current, readErr := target.reader.ReadConfiguration(ctx, target.target, scope)
 			if readErr != nil {
 				return result, errors.Join(readErr, p.rollback(ctx, lease, result.PublicationID, scope, started))
@@ -161,7 +163,7 @@ func (p *RemotePublisher) Publish(ctx context.Context, request PublicationReques
 				return result, errors.Join(readErr, p.rollback(ctx, lease, result.PublicationID, scope, started))
 			}
 		}
-		archive, renderErr := renderPublicationArchiveForTarget(baseArchive, target.target, links, target.master, crossMachine, currentCluster)
+		archive, renderErr := renderPublicationArchiveForTarget(baseArchive, target.target, links, target.master, renderCluster, currentCluster)
 		if renderErr != nil {
 			return result, errors.Join(renderErr, p.rollback(ctx, lease, result.PublicationID, scope, started))
 		}

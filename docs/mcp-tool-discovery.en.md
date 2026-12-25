@@ -12,6 +12,8 @@ typed tools, dispatch, legacy aliases and REST. Discovery only returns capabilit
 allowed by the preset. The [AstrBot companion](astrbot-companion.md) exposes 3 / 5 / 7
 model tools by role and handles common queries without a model request.
 
+When creating a key, select rooms and a `role` to apply [room permissions](team-permissions.en.md). Optional `permissions` customize the preset within the key profile. Both discovery and execution enforce the grants. Only selected `runRoomAction` actions and hot backups are available under these restrictions.
+
 ```json
 {"query":"automatic room backups","limit":5}
 ```

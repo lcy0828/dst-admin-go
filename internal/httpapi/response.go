@@ -3,6 +3,8 @@ package httpapi
 import (
 	"net/http"
 
+	"dont/internal/jobs"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -19,6 +21,9 @@ type errorBody struct {
 }
 
 func Success(c *gin.Context, status int, data interface{}) {
+	if job, ok := data.(jobs.Job); ok && status == http.StatusAccepted {
+		c.Set(submittedJobKey, submittedJob{id: job.ID, room: job.RoomID})
+	}
 	c.JSON(status, gin.H{"data": data, "error": nil, "meta": responseMeta{RequestID: RequestID(c)}})
 }
 

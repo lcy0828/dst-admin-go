@@ -32,6 +32,7 @@ func (p Principal) ResolvePlayerListAccess(requested *bool) (PlayerListAccess, e
 	if !admin && p.Profile != ProfileGameRead && p.Profile != ProfileGameManage {
 		return PlayerListAccess{}, ErrDenied
 	}
+	admin = admin && p.Role == ""
 	if requested == nil {
 		return PlayerListAccess{Include: admin, omittedState: "not_permitted"}, nil
 	}
@@ -72,6 +73,12 @@ func playerListInputSchema(p Principal, input map[string]any) map[string]any {
 		access["enum"] = []any{false}
 		access["description"] = "普通玩家查询可省略，默认 false。当前身份不允许读取管理名单，不能设为 true。"
 	}
+	if p.allPlayerRoomsPrivate() {
+		delete(parameters, "query")
+		parameters["status"] = map[string]any{"type": "string", "enum": []any{"online"}, "default": "online"}
+		parameters["scope"] = map[string]any{"type": "string", "enum": []any{"current"}, "default": "current"}
+		access = map[string]any{"type": "boolean", "enum": []any{false}, "default": false}
+	}
 	parameters["includeAccessLists"] = access
 	query["properties"] = parameters
 	properties["query"] = query
@@ -81,10 +88,14 @@ func playerListInputSchema(p Principal, input map[string]any) map[string]any {
 
 func apiInputSchemaFor(p Principal, op *apicontract.Operation) (map[string]any, error) {
 	input, err := op.AIInputSchema()
-	if err != nil || op.ID != "listRoomPlayers" {
-		return input, err
+	if err != nil {
+		return nil, err
 	}
-	return playerListInputSchema(p, input), nil
+	if op.ID == "listRoomPlayers" {
+		return playerListInputSchema(p, input), nil
+	}
+	input, _ = roleInputSchema(p, op.ToolName(), input)
+	return input, nil
 }
 
 func playerListScopeHint(p Principal) string {

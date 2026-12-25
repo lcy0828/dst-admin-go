@@ -170,3 +170,54 @@ func TestInventoryReportsPhysicalInstallationRootWithoutChangingConfiguredPath(t
 		t.Fatalf("configured path or canonical identity lost: %+v", report.Installation)
 	}
 }
+
+func TestRoomScanCompletenessAndLegacyMetadata(t *testing.T) {
+	root := t.TempDir()
+	read := func(saveOK bool) shared.RuntimeInventoryReport {
+		t.Helper()
+		result := shared.RuntimeInventoryReport{Installation: shared.RuntimeInstallationReport{SavePath: root, SavePathOK: saveOK}}
+		if err := collectRooms(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	write := func(path, data string) {
+		t.Helper()
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(data), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if report := read(false); report.RoomScanComplete || len(report.Warnings) == 0 {
+		t.Fatal("inaccessible root reported a complete scan")
+	}
+	if report := read(true); !report.RoomScanComplete || len(report.Rooms) != 0 {
+		t.Fatal("empty installation did not report a complete scan")
+	}
+	write("Camp/cluster.ini", "[NETWORK]\ncluster_name = Camp\\\ncluster_password = private\ncluster_description = first\\\nsecond\n")
+	write("Club/cluster.ini", "[NETWORK]\ncluster_name = %(cluster_password)s\ncluster_password = private\n")
+	write("Quoted/cluster.ini", "[NETWORK]\ncluster_name = \"\"\"camp\ncluster_password = private\n\"\"\"\n")
+	report := read(true)
+	if !report.RoomScanComplete || len(report.Rooms) != 3 || report.Rooms[0].Name != "Camp\\" || report.Rooms[1].Name != "%(cluster_password)s" || report.Rooms[2].Name != "Quoted" {
+		t.Fatalf("incomplete or nonliteral inventory: %+v", report)
+	}
+	write("Other/cluster.ini", "[NETWORK]\ninvalid entry\n")
+	write("Camp/Master/server.ini", "[SHARD]\ninvalid entry\n")
+	if report := read(true); report.RoomScanComplete || len(report.Warnings) != 2 || len(report.Rooms) != 3 {
+		t.Fatalf("could not distinguish unreadable files from removed rooms: %+v", report)
+	}
+	write("Other/cluster.ini", "[NETWORK]\ncluster_name = Other\n")
+	write("Camp/Master/server.ini", "[SHARD]\nis_master = true\n")
+	if report := read(true); !report.RoomScanComplete || len(report.Rooms) != 4 || len(report.Rooms[0].Shards) != 1 {
+		t.Fatal("scan did not recover after file repair")
+	}
+	for i := 0; i <= maximumInventoryShards; i++ {
+		write(fmt.Sprintf("Other/World%d/server.ini", i), "[SHARD]\nis_master = false\n")
+	}
+	if report := read(true); report.RoomScanComplete || len(report.Warnings) == 0 {
+		t.Fatal("truncated shard list reported a complete scan")
+	}
+}

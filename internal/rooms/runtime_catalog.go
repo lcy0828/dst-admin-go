@@ -281,13 +281,13 @@ func (s *Store) ReplaceRuntimeCatalog(values []catalogRoomValue, confirmedTarget
 	seenWorlds := make(map[string]bool)
 	for _, value := range values {
 		seenRooms[value.Room.ID] = true
-		if err := s.upsertCatalogRoom(tx, value, now); err != nil {
+		if err := s.upsertCatalogRoom(tx, value, now, confirmedTargets); err != nil {
 			return rollback(err)
 		}
 		for _, world := range value.Worlds {
 			key := catalogWorldID(value.Room.ID, world.ID)
 			seenWorlds[key] = true
-			if err := s.upsertCatalogWorld(tx, world, value.WorldQuality[world.ID], now); err != nil {
+			if err := s.upsertCatalogWorld(tx, world, value.WorldQuality[world.ID], now, confirmedTargets); err != nil {
 				return rollback(err)
 			}
 		}
@@ -318,22 +318,11 @@ func (s *Store) ReplaceRuntimeCatalog(values []catalogRoomValue, confirmedTarget
 			}
 			continue
 		}
-		if s.RemoveRoomShare != nil {
-			if err := s.RemoveRoomShare(tx, existing.RoomID); err != nil {
-				return rollback(err)
-			}
+		if err := s.removeManagedRoomTx(tx, existing.RoomID); err != nil {
+			return rollback(err)
 		}
 		if managed > 0 {
-			if err := tx.Table(s.table).Where("room_id = ?", existing.RoomID).Delete(&managedRoomRecord{}).Error; err != nil {
-				return rollback(err)
-			}
 			removedRooms = append(removedRooms, existing.RoomID)
-		}
-		if err := tx.Table(s.catalogWorldsTable).Where("room_id = ?", existing.RoomID).Delete(&catalogWorldRecord{}).Error; err != nil {
-			return rollback(err)
-		}
-		if err := tx.Table(s.catalogRoomsTable).Where("room_id = ?", existing.RoomID).Delete(&catalogRoomRecord{}).Error; err != nil {
-			return rollback(err)
 		}
 	}
 	var existingWorlds []catalogWorldRecord
@@ -382,14 +371,14 @@ func (s *Store) SaveRuntimeCatalogRoom(value catalogRoomValue) error {
 		return tx.Error
 	}
 	rollback := func(err error) error { tx.Rollback(); return err }
-	if err := s.upsertCatalogRoom(tx, value, now); err != nil {
+	if err := s.upsertCatalogRoom(tx, value, now, nil); err != nil {
 		return rollback(err)
 	}
 	seen := make(map[string]bool, len(value.Worlds))
 	for _, world := range value.Worlds {
 		key := catalogWorldID(value.Room.ID, world.ID)
 		seen[key] = true
-		if err := s.upsertCatalogWorld(tx, world, value.WorldQuality[world.ID], now); err != nil {
+		if err := s.upsertCatalogWorld(tx, world, value.WorldQuality[world.ID], now, nil); err != nil {
 			return rollback(err)
 		}
 	}
@@ -407,25 +396,44 @@ func (s *Store) SaveRuntimeCatalogRoom(value catalogRoomValue) error {
 	return tx.Commit().Error
 }
 
-func (s *Store) RemoveRuntimeCatalogRoom(roomID string) error {
+// Removal and all room-scoped cleanup must commit together. Re-adopting
+// just the room after a failed catalog write cannot restore its settings.
+func (s *Store) removeManagedRoom(roomID string) error {
 	s.catalogMu.Lock()
 	defer s.catalogMu.Unlock()
-	tx := s.db.Begin()
-	if tx.Error != nil {
-		return tx.Error
-	}
-	if err := tx.Table(s.catalogWorldsTable).Where("room_id = ?", roomID).Delete(&catalogWorldRecord{}).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-	if err := tx.Table(s.catalogRoomsTable).Where("room_id = ?", roomID).Delete(&catalogRoomRecord{}).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-	return tx.Commit().Error
+	return s.db.Transaction(func(tx *gorm.DB) error { return s.removeManagedRoomTx(tx, roomID) })
 }
 
-func (s *Store) upsertCatalogRoom(tx *gorm.DB, value catalogRoomValue, now time.Time) error {
+func (s *Store) removeManagedRoomTx(tx *gorm.DB, roomID string) error {
+	if err := s.unadopt(tx, roomID); err != nil {
+		return err
+	}
+	if err := tx.Table(s.catalogWorldsTable).Where("room_id = ?", roomID).Delete(&catalogWorldRecord{}).Error; err != nil {
+		return err
+	}
+	return tx.Table(s.catalogRoomsTable).Where("room_id = ?", roomID).Delete(&catalogRoomRecord{}).Error
+}
+
+// A split room can still be visible through one host while another host's
+// scan is incomplete. Keep the second host in the set that must confirm a
+// subsequent removal, without treating it as available.
+func retainUnconfirmedTargets(previous, current string, confirmed map[string]bool) string {
+	if confirmed == nil || previous == current {
+		return current
+	}
+	var keep []string
+	for _, id := range decodeIDs(previous) {
+		if !confirmed[id] {
+			keep = append(keep, id)
+		}
+	}
+	if len(keep) == 0 {
+		return current
+	}
+	return encodeIDs(append(decodeIDs(current), keep...))
+}
+
+func (s *Store) upsertCatalogRoom(tx *gorm.DB, value catalogRoomValue, now time.Time, confirmed map[string]bool) error {
 	room := value.Room
 	record := catalogRoomRecord{
 		RoomID: room.ID, DirectoryName: room.DirectoryName, Name: room.Name, Description: room.Description,
@@ -447,6 +455,7 @@ func (s *Store) upsertCatalogRoom(tx *gorm.DB, value catalogRoomValue, now time.
 		record.MaxPlayers, record.PvP, record.PasswordProtected = existing.MaxPlayers, existing.PvP, existing.PasswordProtected
 		record.MetadataQuality = existing.MetadataQuality
 	}
+	record.TargetIDs = retainUnconfirmedTargets(existing.TargetIDs, record.TargetIDs, confirmed)
 	return tx.Table(s.catalogRoomsTable).Where("room_id = ?", room.ID).Updates(map[string]interface{}{
 		"directory_name": record.DirectoryName, "name": record.Name, "description": record.Description,
 		"game_mode": record.GameMode, "max_players": record.MaxPlayers, "pvp": record.PvP,
@@ -456,7 +465,7 @@ func (s *Store) upsertCatalogRoom(tx *gorm.DB, value catalogRoomValue, now time.
 	}).Error
 }
 
-func (s *Store) upsertCatalogWorld(tx *gorm.DB, world World, quality int, now time.Time) error {
+func (s *Store) upsertCatalogWorld(tx *gorm.DB, world World, quality int, now time.Time, confirmed map[string]bool) error {
 	record := catalogWorldRecord{
 		CatalogID: catalogWorldID(world.RoomID, world.ID), RoomID: world.RoomID, WorldID: world.ID,
 		DirectoryName: world.DirectoryName, Name: world.Name, Role: string(world.Role), Type: string(world.Type),
@@ -477,6 +486,7 @@ func (s *Store) upsertCatalogWorld(tx *gorm.DB, world World, quality int, now ti
 		record.DirectoryName, record.Name, record.Role, record.Type = existing.DirectoryName, existing.Name, existing.Role, existing.Type
 		record.IsMaster, record.ShardID, record.ServerPort, record.MetadataQuality = existing.IsMaster, existing.ShardID, existing.ServerPort, existing.MetadataQuality
 	}
+	record.TargetIDs = retainUnconfirmedTargets(existing.TargetIDs, record.TargetIDs, confirmed)
 	return tx.Table(s.catalogWorldsTable).Where("catalog_id = ?", record.CatalogID).Updates(map[string]interface{}{
 		"room_id": record.RoomID, "world_id": record.WorldID, "directory_name": record.DirectoryName,
 		"name": record.Name, "role": record.Role, "type": record.Type, "is_master": record.IsMaster,

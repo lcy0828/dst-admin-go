@@ -36,6 +36,10 @@ func (h *PlayerHandler) inventory(c *gin.Context) {
 		Success(c, http.StatusOK, value)
 		return
 	}
+	inventoryFailure(c, value, err)
+}
+
+func inventoryFailure(c *gin.Context, value shared.PlayerInventory, err error) {
 	var typed *shared.InventoryError
 	code := playerinventory.Code(err)
 	if errors.Is(err, runtimedriver.ErrCapabilityMissing) {

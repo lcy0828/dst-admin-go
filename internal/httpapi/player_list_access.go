@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"dont/internal/aicontrol"
+	"dont/internal/authn"
 	"dont/internal/players"
 	"github.com/gin-gonic/gin"
 )
@@ -37,6 +38,13 @@ func playerListAccess(c *gin.Context) (aicontrol.PlayerListAccess, bool) {
 	var principal aicontrol.Principal
 	if trusted, exists := c.Get(aiScopeKey); exists {
 		principal = trusted.(aicontrol.Principal)
+	}
+	if _, session := c.Get(authn.ContextSessionKey); session && !requestAdmin(c).IsOwner() {
+		if requested != nil && *requested {
+			Failure(c, 403, "ROOM_ACCESS_DENIED", "当前账号不能查看管理名单", nil)
+			return aicontrol.PlayerListAccess{}, false
+		}
+		principal.Profile = aicontrol.ProfileGameRead
 	}
 	access, err := principal.ResolvePlayerListAccess(requested)
 	if err != nil {

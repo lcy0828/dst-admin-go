@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 
 	"dont/internal/aicontrol"
@@ -288,6 +289,17 @@ func (h *RoomHandler) list(c *gin.Context) {
 		roomFailure(c, err)
 		return
 	}
+	if delegatedRequest(c) {
+		member := requestAdmin(c)
+		access := member.Access()
+		visible := make([]rooms.Room, 0, len(result))
+		for _, room := range result {
+			if member.IsOwner() || slices.Contains(access.RoomIDs, room.ID) {
+				visible = append(visible, visibleRoom(room))
+			}
+		}
+		result = visible
+	}
 	if raw, ok := c.Get(aiScopeKey); ok {
 		p, _ := raw.(aicontrol.Principal)
 		visible := make([]rooms.Room, 0, len(result))
@@ -320,6 +332,9 @@ func (h *RoomHandler) get(c *gin.Context) {
 	if err != nil {
 		roomFailure(c, err)
 		return
+	}
+	if delegatedRequest(c) {
+		result = visibleRoom(result)
 	}
 	Success(c, http.StatusOK, result)
 }
@@ -369,7 +384,7 @@ func (h *RoomHandler) worldsList(c *gin.Context) {
 		state.StatusMessage = status.Message
 		state.Paused = status.Paused
 		state.RuntimeMode = status.RuntimeMode
-		if h.audit != nil {
+		if h.audit != nil && !delegatedRequest(c) {
 			state.LatestExit, _ = h.audit.LatestExit(room.ID, world.ID)
 		}
 		result = append(result, state)
@@ -423,6 +438,10 @@ func (h *RoomHandler) action(c *gin.Context) {
 			Failure(c, http.StatusBadRequest, "INVALID_JSON", "请求内容不是有效的操作配置", nil)
 			return
 		}
+	}
+	if delegatedRequest(c) && (request.AllowCapacityRisk || request.Immediate || request.RuntimeMode != "" || request.RuntimeVersion != "") {
+		Failure(c, http.StatusForbidden, "ROOM_ACCESS_DENIED", "请按房间原有设置操作。更改启动方式、忽略容量提醒或立即停服需要服主处理", nil)
+		return
 	}
 	roomID := c.Param("roomId")
 	if action == shards.ActionStart || action == shards.ActionRestart {

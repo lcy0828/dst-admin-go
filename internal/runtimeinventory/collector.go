@@ -53,15 +53,8 @@ func Collect(ctx context.Context, request shared.RuntimeInventoryRequest) (share
 		},
 		Rooms: []shared.RoomInventoryReport{}, Processes: []shared.ShardProcessReport{}, Warnings: []string{},
 	}
-	if !report.Installation.SavePathOK {
-		report.Warnings = append(report.Warnings, "存档根目录不存在或不可访问")
-	} else {
-		rooms, warnings, err := scanRooms(request.SavePath)
-		if err != nil {
-			return shared.RuntimeInventoryReport{}, err
-		}
-		report.Rooms = rooms
-		report.Warnings = append(report.Warnings, warnings...)
+	if err := collectRooms(&report); err != nil {
+		return shared.RuntimeInventoryReport{}, err
 	}
 	if !report.Installation.ServerPathOK {
 		report.Warnings = append(report.Warnings, "DST 服务端目录不存在或不可访问")
@@ -197,6 +190,22 @@ func cpuTopology(logical int) ([]shared.CPUThreadInventory, bool) {
 	return threads, true
 }
 
+func collectRooms(report *shared.RuntimeInventoryReport) error {
+	if !report.Installation.SavePathOK {
+		report.Warnings = append(report.Warnings, "存档根目录不存在或不可访问")
+		return nil
+	}
+	rooms, warnings, err := scanRooms(report.Installation.SavePath)
+	if err != nil {
+		return err
+	}
+	// Unrelated process or installation warnings don't invalidate discovery.
+	report.Rooms = rooms
+	report.RoomScanComplete = len(warnings) == 0
+	report.Warnings = append(report.Warnings, warnings...)
+	return nil
+}
+
 func scanRooms(saveRoot string) ([]shared.RoomInventoryReport, []string, error) {
 	entries, err := os.ReadDir(saveRoot)
 	if err != nil {
@@ -214,18 +223,21 @@ func scanRooms(saveRoot string) ([]shared.RoomInventoryReport, []string, error) 
 		}
 		roomPath := filepath.Join(saveRoot, entry.Name())
 		clusterPath := filepath.Join(roomPath, "cluster.ini")
-		clusterConfig, err := ini.Load(clusterPath)
+		clusterConfig, err := worldidentity.ReadClusterSummary(clusterPath)
 		if err != nil {
+			if !os.IsNotExist(err) && len(warnings) < 64 {
+				warnings = append(warnings, fmt.Sprintf("无法读取房间 %s 的 cluster.ini，本次清单可能不完整", entry.Name()))
+			}
 			continue
 		}
 		room := shared.RoomInventoryReport{
 			Directory:     entry.Name(),
-			Name:          strings.TrimSpace(clusterConfig.Section("NETWORK").Key("cluster_name").String()),
+			Name:          clusterConfig.Name,
 			ConfigPath:    clusterPath,
-			BindIP:        strings.TrimSpace(clusterConfig.Section("SHARD").Key("bind_ip").String()),
-			MasterIP:      strings.TrimSpace(clusterConfig.Section("SHARD").Key("master_ip").String()),
-			MasterPort:    clusterConfig.Section("SHARD").Key("master_port").MustInt(0),
-			ClusterKeySet: strings.TrimSpace(clusterConfig.Section("SHARD").Key("cluster_key").String()) != "",
+			BindIP:        clusterConfig.BindIP,
+			MasterIP:      clusterConfig.MasterIP,
+			MasterPort:    clusterConfig.MasterPort,
+			ClusterKeySet: clusterConfig.ClusterKeySet,
 			Shards:        []shared.ShardInventoryReport{},
 		}
 		if room.Name == "" {
@@ -248,6 +260,9 @@ func scanRooms(saveRoot string) ([]shared.RoomInventoryReport, []string, error) 
 			serverPath := filepath.Join(roomPath, shardEntry.Name(), "server.ini")
 			serverConfig, loadErr := ini.Load(serverPath)
 			if loadErr != nil {
+				if !os.IsNotExist(loadErr) && len(warnings) < 64 {
+					warnings = append(warnings, fmt.Sprintf("无法读取房间 %s 分片 %s 的 server.ini，本次清单可能不完整", entry.Name(), shardEntry.Name()))
+				}
 				continue
 			}
 			isMaster := serverConfig.Section("SHARD").Key("is_master").MustBool(false)

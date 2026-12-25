@@ -1,5 +1,5 @@
 {
-  "operationsSHA256": "ce527a7936182b9b201c2655245759bbebecb7f9731b126dcb5521e07c3eb279",
+  "operationsSHA256": "0726de4c75973eb3b4ba364871445e8a046bc416a6017c122e6faa15a87078da",
   "operations": [
     {
       "operationId": "activateModPublication",
@@ -732,6 +732,20 @@
       "title": "Create an email or webhook notification channel"
     },
     {
+      "operationId": "createPanelMember",
+      "method": "POST",
+      "path": "/system/members",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "access"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Create a room-scoped panel login as the owner"
+    },
+    {
       "operationId": "createPrivateAIInput",
       "method": "POST",
       "path": "/system/ai/private-inputs",
@@ -974,6 +988,19 @@
       "risk": "high",
       "runtime": "any",
       "title": "Delete one notification delivery channel"
+    },
+    {
+      "operationId": "deletePanelMember",
+      "method": "DELETE",
+      "path": "/system/members/{memberId}",
+      "transport": "json",
+      "tags": [
+        "access"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Delete a member account and revoke its sessions"
     },
     {
       "operationId": "deleteRoom",
@@ -2302,6 +2329,20 @@
       "title": "Read a fixed item grant receipt without exposing or executing console scripts"
     },
     {
+      "operationId": "getRoomPlayerSelfService",
+      "method": "GET",
+      "path": "/rooms/{roomId}/player-self",
+      "transport": "json",
+      "tags": [
+        "player",
+        "room"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "View player bindings and whitelist applications"
+    },
+    {
       "operationId": "getRoomPlayerTrajectory",
       "method": "GET",
       "path": "/rooms/{roomId}/player-activity/trajectory",
@@ -2874,6 +2915,21 @@
       "title": "可信插件通用调用"
     },
     {
+      "operationId": "invokePlayerSelfService",
+      "method": "POST",
+      "path": "/rooms/{roomId}/bot/player-self",
+      "contentType": "application/json",
+      "transport": "identity",
+      "tags": [
+        "player",
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Private companion player self-service transport"
+    },
+    {
       "operationId": "kickRoomPlayer",
       "method": "POST",
       "path": "/rooms/{roomId}/players/{playerId}/actions/kick",
@@ -3261,6 +3317,32 @@
       "risk": "low",
       "runtime": "any",
       "title": "List notification delivery attempts and their outcomes"
+    },
+    {
+      "operationId": "listPanelMembers",
+      "method": "GET",
+      "path": "/system/members",
+      "transport": "json",
+      "tags": [
+        "access"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "List panel accounts, available permissions and role presets for the owner"
+    },
+    {
+      "operationId": "listPanelOperationRecords",
+      "method": "GET",
+      "path": "/system/operation-records",
+      "transport": "json",
+      "tags": [
+        "access"
+      ],
+      "access": "read",
+      "risk": "low",
+      "runtime": "any",
+      "title": "Review administrative actions and current job outcomes as the owner"
     },
     {
       "operationId": "listRecoverableRoomArchives",
@@ -3686,7 +3768,7 @@
       "access": "write",
       "risk": "normal",
       "runtime": "any",
-      "title": "Create an administrator session"
+      "title": "Create an owner or member session"
     },
     {
       "operationId": "logout",
@@ -4500,6 +4582,21 @@
       "title": "Copy a verified room archive to the configured backup destination"
     },
     {
+      "operationId": "reportPlayerSelfCheck",
+      "method": "POST",
+      "path": "/rooms/{roomId}/bot/player-self/check",
+      "contentType": "application/json",
+      "transport": "identity",
+      "tags": [
+        "player",
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Report a private companion group check"
+    },
+    {
       "operationId": "resetRoomPlayerCharacter",
       "method": "POST",
       "path": "/rooms/{roomId}/players/{playerId}/actions/change-character",
@@ -4709,6 +4806,21 @@
       "title": "Reveal the Cluster Token after exact room-name confirmation; response is never cached"
     },
     {
+      "operationId": "reviewRoomWhitelistApplication",
+      "method": "POST",
+      "path": "/rooms/{roomId}/player-self/applications/{applicationId}/review",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "player",
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Review one whitelist request and preserve other access lists"
+    },
+    {
       "operationId": "revokeAIToken",
       "method": "DELETE",
       "path": "/system/ai/tokens/{tokenId}",
@@ -4721,6 +4833,20 @@
       "risk": "high",
       "runtime": "any",
       "title": "Revoke MCP credential and block further calls"
+    },
+    {
+      "operationId": "revokeRoomPlayerBinding",
+      "method": "DELETE",
+      "path": "/rooms/{roomId}/player-self/bindings/{bindingId}",
+      "transport": "json",
+      "tags": [
+        "player",
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Unlink a verified game identity without changing the whitelist"
     },
     {
       "operationId": "revokeRoomShare",
@@ -5109,7 +5235,7 @@
       "access": "write",
       "risk": "normal",
       "runtime": "any",
-      "title": "Create the single administrator on first run"
+      "title": "Create the panel owner on first run"
     },
     {
       "operationId": "spawnRoomPlayerEntity",
@@ -5545,6 +5671,20 @@
       "title": "Update outdated Workshop content in one Runtime installation"
     },
     {
+      "operationId": "updatePanelMember",
+      "method": "PUT",
+      "path": "/system/members/{memberId}",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "access"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Replace a member's grants or password and revoke their sessions"
+    },
+    {
       "operationId": "updateRoomBackupPolicy",
       "method": "PUT",
       "path": "/rooms/{roomId}/backup-policy",
@@ -5624,6 +5764,21 @@
       "risk": "normal",
       "runtime": "any",
       "title": "Configure all-player recording, collection intervals, categories and retention dynamically"
+    },
+    {
+      "operationId": "updateRoomPlayerSelfService",
+      "method": "PUT",
+      "path": "/rooms/{roomId}/player-self",
+      "contentType": "application/json",
+      "transport": "json",
+      "tags": [
+        "player",
+        "room"
+      ],
+      "access": "write",
+      "risk": "normal",
+      "runtime": "any",
+      "title": "Set room player self-service and group privacy"
     },
     {
       "operationId": "updateRoomRuntimeProtection",

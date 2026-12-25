@@ -97,6 +97,16 @@ func TestRefreshStoresHotSnapshotAndAvoidsRepeatedCheckpoints(t *testing.T) {
 	}
 }
 
+func TestRoomScanRecoveryChangesCatalogEvenWhenEmpty(t *testing.T) {
+	report := observationInventory(time.Now()).Inventory
+	report.Installation.SavePathOK = true
+	partial := structuralDigest(report)
+	report.RoomScanComplete = true
+	if structuralDigest(report) == partial {
+		t.Fatal("confirmed absence cannot be distinguished from incomplete discovery")
+	}
+}
+
 func TestConcurrentRefreshCoalescesOneEndpoint(t *testing.T) {
 	now := time.Now().UTC()
 	item := observationInventory(now)

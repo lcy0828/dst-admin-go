@@ -56,6 +56,9 @@ type PolicyInput struct {
 }
 
 type State struct {
+	roomEpoch            *string              // Internal. Prevent callbacks for a removed room writing to its replacement.
+	policyRevision       string               // Policy observed when the worker read this state.
+	RecentAutomation     []AutomationAttempt  `json:"recentAutomation,omitempty"`
 	CheckSummary         *mods.ModUpdateCheck `json:"checkSummary,omitempty"`
 	PendingUpdate        *PendingUpdate       `json:"pendingUpdate,omitempty"`
 	RoomID               string               `json:"roomId"`

@@ -26,7 +26,7 @@ func (s *Service) SubmitApplyNowChecked(roomID string, request ApplyRequest) (jo
 			return jobs.Job{}, ErrInvalidInput
 		}
 	}
-	return s.submitChecked(roomID, DueApplyNow, request)
+	return s.submitChecked(roomID, DueApplyNow, request, false)
 }
 func checkApplyRequest(ctx context.Context, state State, checked mods.ActionResult) error {
 	request, _ := ctx.Value(applyRequestKey{}).(ApplyRequest)

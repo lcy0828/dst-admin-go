@@ -20,19 +20,20 @@ import (
 )
 
 type Service struct {
-	Store      *Store
-	backend    Backend
-	slots      chan struct{}
-	mcpSlots   chan struct{}
-	toolSlots  chan struct{}
-	taskSlots  chan struct{}
-	admission  time.Duration
-	catalog    *apicontract.Catalog
-	mcpOnce    sync.Once
-	mcpHandler http.Handler
-	mcpError   error
-	searchOnce sync.Once
-	search     *intent.Service
+	playerPrivacy func() ([]string, []string, error)
+	Store         *Store
+	backend       Backend
+	slots         chan struct{}
+	mcpSlots      chan struct{}
+	toolSlots     chan struct{}
+	taskSlots     chan struct{}
+	admission     time.Duration
+	catalog       *apicontract.Catalog
+	mcpOnce       sync.Once
+	mcpHandler    http.Handler
+	mcpError      error
+	searchOnce    sync.Once
+	search        *intent.Service
 }
 
 // admissionWait bounds how long a call queues for an execution slot. Execution

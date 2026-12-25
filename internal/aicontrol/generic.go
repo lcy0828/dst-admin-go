@@ -19,6 +19,7 @@ import (
 )
 
 type CompanionActor struct {
+	Member     bool     `json:"member,omitempty"`
 	Identity   []string `json:"identity"` // platform, bot, conversation, user
 	Profile    string   `json:"profile"`
 	Rooms      []string `json:"rooms"`
@@ -106,10 +107,21 @@ func (s *Service) companionPrincipal(ceiling Principal, a CompanionActor) (Princ
 	// for lists, job ownership and native routes, rather than clearing RoomIDs.
 	p.companionPanel = a.PanelWide
 	p.companionScope = true
+	if a.Profile == ProfileGameRead || a.Member {
+		_, protected, _, err := s.PlayerPrivacy()
+		if err != nil {
+			return Principal{}, ErrUnavailable
+		}
+		for _, room := range protected {
+			if slices.Contains(a.Rooms, room) {
+				p.privatePlayerRooms = append(p.privatePlayerRooms, room)
+			}
+		}
+	}
 	return p, nil
 }
 func (s *Service) genericAllowed(p Principal, a CompanionActor, op *apicontract.Operation) bool {
-	if !op.Callable() || strings.Contains(op.Path, "/bot/") {
+	if !op.Callable() || p.allPlayerRoomsPrivate() && p.personalRead(op.ID) || strings.Contains(op.Path, "/bot/") {
 		return false
 	}
 	policy := op.ExecutionPolicy()
@@ -138,7 +150,9 @@ func (s *Service) genericAllowed(p Principal, a CompanionActor, op *apicontract.
 		return false
 	}
 	if policy.Access == "read" && !slices.Contains(a.Categories, "*") && !slices.Contains(a.Categories, policy.Category) {
-		return false
+		// Private groups may grant the public roster without granting profile
+		// lookup. Never widen the grant to ordinary rooms in mixed scopes.
+		return op.ID == "listRoomPlayers" && p.allPlayerRoomsPrivate() && slices.Contains(a.Categories, "players")
 	}
 	if policy.Access == "write" {
 		if p.Profile == ProfileGameRead {
@@ -234,7 +248,11 @@ func (s *Service) Generic(ctx context.Context, ceiling Principal, in GenericInpu
 				schema["required"] = out
 			}
 			selectors := op.Selectors()
-			items = append(items, map[string]any{"id": "api:" + op.ID, "operationId": op.ID, "title": op.Semantics().Purpose, "scope": op.Scope(), "policy": op.ExecutionPolicy(), "parameters": schema, "selectors": selectors, "requiredSelectors": op.RequiredSelectors(), "resultSummary": op.ResultSummary(), "matchingFields": op.MatchingFields(intent.Tokenize(in.Query)), "revision": op.ExecutionRevision(), "transport": op.Transport})
+			title := op.Semantics().Purpose
+			if op.ID == "listRoomPlayers" && p.allPlayerRoomsPrivate() {
+				title = "仅查询当前已确认在线的玩家、角色和世界。个人档案请由玩家在群里发送 /dst 我的档案，结果通过私信返回。"
+			}
+			items = append(items, map[string]any{"id": "api:" + op.ID, "operationId": op.ID, "title": title, "scope": op.Scope(), "policy": op.ExecutionPolicy(), "parameters": schema, "selectors": selectors, "requiredSelectors": op.RequiredSelectors(), "resultSummary": op.ResultSummary(), "matchingFields": op.MatchingFields(intent.Tokenize(in.Query)), "revision": op.ExecutionRevision(), "transport": op.Transport})
 			if len(items) == 3 {
 				break
 			}
@@ -464,11 +482,16 @@ func (s *Service) Generic(ctx context.Context, ceiling Principal, in GenericInpu
 }
 
 func (s *Service) genericReceipt(ctx context.Context, p Principal, a CompanionActor, ref string, call Call, refresh bool) (map[string]any, error) {
-	out := genericResult(ref, invocation(call))
 	op, ok := s.catalog.Operation(call.Tool)
 	if !ok {
-		return out, nil
+		return nil, ErrDenied
 	}
+	// An old successful read may have been made before privacy was enabled.
+	// In particular a cached list can include offline players and full profiles.
+	if p.PrivatePlayerRoom(call.RoomID) && (p.personalRead(op.ID) || refresh && (op.ID == "listRoomPlayers" || op.ID == "queryRoomWorld")) {
+		return nil, ErrDenied
+	}
+	out := genericResult(ref, invocation(call))
 	applyTaskState(out, op, json.RawMessage(call.Result))
 	var input apicontract.Input
 	_ = json.Unmarshal([]byte(call.Arguments), &input)

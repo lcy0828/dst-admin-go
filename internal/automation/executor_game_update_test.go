@@ -37,7 +37,8 @@ func TestGameMaintenanceReportsSkippedConditions(t *testing.T) {
 			executor := &DomainExecutor{}
 			executor.ConfigureGameUpdates(updater)
 			result, err := executor.ExecuteScheduled(context.Background(), Task{Action: ActionGameUpdateEmpty, RoomID: "room"}, "job")
-			if result.Skipped != test.skipped || updater.room != "room" || updater.job != "job" {
+			want := map[string]string{"players": "players_online", "unknown": "presence_unknown", "preflight": "blocked", "current": "up_to_date"}
+			if result.SkipReason != want[test.name] || result.Skipped != test.skipped || updater.room != "room" || updater.job != "job" {
 				t.Fatalf("result=%+v err=%v updater=%+v", result, err, updater)
 			}
 			if test.skipped && err != nil || !test.skipped && !errors.Is(err, test.err) {
@@ -79,11 +80,46 @@ func TestGameMaintenancePersistsSkipWithoutFailureOrRetry(t *testing.T) {
 	}
 	waitAutomationJob(t, jobService, job.ID)
 	runs, err := service.Runs("room", RunFilter{Limit: 25})
-	if err != nil || len(runs.Items) != 1 || runs.Items[0].Status != RunSkipped || runs.Items[0].Output == "" || runs.Items[0].RetryCount != 0 {
+	if err != nil || len(runs.Items) != 1 || runs.Items[0].Status != RunSkipped || runs.Items[0].Output == "" || runs.Items[0].SkipReason != "players_online" || runs.Items[0].RetryCount != 0 {
 		t.Fatalf("skip persisted as failure or retry: %+v %v", runs, err)
+	}
+	manual, err := service.RunTask("room", task.ID, TriggerManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitAutomationJob(t, jobService, manual.ID)
+	filter := RunFilter{Action: ActionGameUpdateEmpty, Trigger: TriggerSchedule, Limit: 3}
+	history, err := service.Runs("room", filter)
+	if err != nil || history.Total != 1 || len(history.Items) != 1 || history.Items[0].JobID != job.ID || history.Items[0].SkipReason != "players_online" {
+		t.Fatalf("manual runs mixed with automatic history: %+v, %v", history, err)
+	}
+	filter.Action = ActionBackupCreate
+	if history, err := service.Runs("room", filter); err != nil || history.Total != 0 {
+		t.Fatalf("action filter ignored: %+v, %v", history, err)
+	}
+	for _, invalid := range []RunFilter{{Limit: 3, Action: "other"}, {Limit: 3, Trigger: "unknown"}} {
+		if _, err := service.Runs("room", invalid); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("accepted invalid filter: %+v", invalid)
+		}
 	}
 	saved, err := store.Task("room", task.ID)
 	if err != nil || saved.LastStatus != RunSkipped {
 		t.Fatalf("last result lost skip: %+v %v", saved, err)
+	}
+}
+
+func TestUnmetDependencyExplainsSkippedGameCheck(t *testing.T) {
+	service, _, _ := newAutomationTestService(t, &automationTestExecutor{})
+	group, dependency := createAutomationFixture(t, service)
+	task, err := service.CreateTask("room", TaskInput{GroupID: group.ID, Name: "Update after backup", Enabled: true, Schedule: "*/15 * * * *", Action: ActionGameUpdateEmpty, Dependencies: []string{dependency.ID}, TimeoutSeconds: 3600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.RunTask("room", task.ID, TriggerSchedule); !errors.Is(err, ErrDependencies) {
+		t.Fatal(err)
+	}
+	runs, err := service.Runs("room", RunFilter{Action: ActionGameUpdateEmpty, Trigger: TriggerSchedule, Limit: 3})
+	if err != nil || len(runs.Items) != 1 || runs.Items[0].Status != RunSkipped || runs.Items[0].SkipReason != "dependency_pending" {
+		t.Fatalf("missing dependency reason: %+v, %v", runs, err)
 	}
 }

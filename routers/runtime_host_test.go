@@ -269,7 +269,7 @@ func TestRuntimeHostAppliesPathsAndRolesAndRestoresFailedConfiguration(t *testin
 		catalogService := rooms.NewService(catalog, store)
 		remoteSource := rooms.RuntimeCatalogSource{
 			TargetID: "agent:offline", Available: true, Stale: true,
-			Inventory: shared.RuntimeInventoryReport{Rooms: []shared.RoomInventoryReport{{
+			Inventory: shared.RuntimeInventoryReport{RoomScanComplete: true, Installation: shared.RuntimeInstallationReport{SavePathOK: true}, Rooms: []shared.RoomInventoryReport{{
 				Directory: "remote-room", Name: "Offline room", Shards: []shared.ShardInventoryReport{{Directory: "Master"}},
 			}}},
 		}

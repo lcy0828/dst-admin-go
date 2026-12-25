@@ -127,6 +127,7 @@ const (
 )
 
 type Run struct {
+	SkipReason string     `json:"skipReason,omitempty"`
 	ID         string     `json:"id"`
 	TaskID     string     `json:"taskId"`
 	TaskName   string     `json:"taskName"`
@@ -147,6 +148,8 @@ type Run struct {
 }
 
 type RunFilter struct {
+	Action  Action
+	Trigger Trigger
 	TaskID  string
 	GroupID string
 	Status  RunStatus
@@ -201,9 +204,10 @@ type ActionDefinition struct {
 }
 
 type ExecutionResult struct {
-	Message string
-	Skipped bool
-	targets []jobs.Target
+	SkipReason string
+	Message    string
+	Skipped    bool
+	targets    []jobs.Target
 }
 
 type Document struct {

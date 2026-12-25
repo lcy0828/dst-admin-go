@@ -394,9 +394,12 @@ type RuntimeInventoryReport struct {
 	CPU             CPUInventory              `json:"cpu"`
 	Memory          MemoryInventory           `json:"memory"`
 	Installation    RuntimeInstallationReport `json:"installation"`
-	Rooms           []RoomInventoryReport     `json:"rooms"`
-	Processes       []ShardProcessReport      `json:"processes"`
-	Warnings        []string                  `json:"warnings"`
+	// Older Agents silently skipped unreadable rooms. Only an affirmative
+	// scan can establish that a previously registered room is gone.
+	RoomScanComplete bool                  `json:"room_scan_complete,omitempty"`
+	Rooms            []RoomInventoryReport `json:"rooms"`
+	Processes        []ShardProcessReport  `json:"processes"`
+	Warnings         []string              `json:"warnings"`
 }
 
 // CreateMessage 创建新消息

@@ -69,7 +69,7 @@ func TestAutomaticModsWaitForAllSharedRoomsBeforeDownload(t *testing.T) {
 }
 
 func TestAutomaticModsRestartSharedRoomsAndRecheckAfterNotification(t *testing.T) {
-	for _, condition := range []string{"empty", "joining", "paused"} {
+	for _, condition := range []string{"empty", "joining", "paused", "paused_during_final_count"} {
 		t.Run(condition, func(t *testing.T) {
 			f := newUpdateTestFixture(t)
 			f.enableAutomatic(t)
@@ -84,6 +84,14 @@ func TestAutomaticModsRestartSharedRoomsAndRecheckAfterNotification(t *testing.T
 			}
 			f.now = f.now.Add(time.Minute)
 			restarter.before = func() {
+				if condition == "paused_during_final_count" {
+					f.service.ConfigureOnlineCounter(maintenanceCounter(func(_ context.Context, id string) (int, error) {
+						if id == "shared" {
+							f.changeMode(t, false, false)
+						}
+						return 0, nil
+					}))
+				}
 				if condition == "joining" {
 					count = 1
 				}

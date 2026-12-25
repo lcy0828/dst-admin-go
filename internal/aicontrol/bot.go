@@ -177,7 +177,7 @@ func BotCapabilities() []BotCapability {
 		}},
 		{ID: "player.kick", Title: "踢出玩家", Category: "management", Access: "write", Operation: "kickRoomPlayer", Parameters: pSchema, ParameterHints: map[string]string{"playerId": "player"}, build: func(r string, p map[string]any) apicontract.Input {
 			v := player(r, p)
-			v.Body = map[string]any{}
+			v.Body = map[string]any{"confirmation": p["playerId"]}
 			return v
 		}},
 	}
@@ -348,9 +348,9 @@ func (s *Service) botCapability(p Principal, id, room string) (BotCapability, er
 	if s.catalog == nil || !p.AllowsRoom(room) {
 		return BotCapability{}, ErrDenied
 	}
-	for _, c := range BotCapabilities() {
+	for _, c := range p.botRecipes() {
 		if c.ID == id {
-			if _, ok := s.catalog.Operation(c.Operation); !ok || !p.AllowsOperation(c.Operation, room) {
+			if _, ok := s.catalog.Operation(c.Operation); !ok || !p.allowsRecipe(c, room) {
 				return BotCapability{}, ErrDenied
 			}
 			return c, nil
@@ -363,9 +363,9 @@ func (s *Service) BotDirectory(p Principal, version, limit int, known, cursor st
 		return nil, ErrInvalid
 	}
 	items := []BotCapability{}
-	for _, c := range BotCapabilities() {
+	for _, c := range p.botRecipes() {
 		for _, r := range append(append([]string{}, p.RoomIDs...), p.RoomID, "__unscoped__") {
-			if _, exists := s.catalog.Operation(c.Operation); exists && p.AllowsRoom(r) && p.AllowsOperation(c.Operation, r) {
+			if _, exists := s.catalog.Operation(c.Operation); exists && p.allowsRecipe(c, r) {
 				items = append(items, c)
 				break
 			}
@@ -496,7 +496,7 @@ func (s *Service) botBackend(ctx context.Context, p Principal, c BotCapability, 
 	if !ok {
 		return nil, ErrUnavailable
 	}
-	raw, e = backend.InvokeAPI(ctx, p, op, validated)
+	raw, e = backend.InvokeAPI(botContext(ctx), p, op, validated)
 	if e != nil {
 		return nil, e
 	}
@@ -784,6 +784,14 @@ func botProject(r BotResult, c BotCapability, d map[string]any) BotResult {
 		}
 		r.Data.(map[string]any)["items"] = rows
 	case "room.status":
+		if c.Operation == "listRoomWorlds" {
+			rows := []any{}
+			for _, world := range taskRows(d) {
+				rows = append(rows, map[string]any{"worldId": world["id"], "worldName": world["name"], "worldRole": world["role"], "state": world["status"]})
+			}
+			r.Data = map[string]any{"roomId": r.RoomID, "shards": rows}
+			break
+		}
 		r.Data = botPick(d, "roomId", "summary", "observedAt")
 		rows := []any{}
 		if shards, ok := d["shards"].([]any); ok {
@@ -895,6 +903,7 @@ func (s *Service) BotResult(ctx context.Context, p Principal, room, request stri
 	return s.botReadCall(ctx, p, call, true)
 }
 func (s *Service) botReadCall(ctx context.Context, p Principal, call Call, refresh bool) (BotResult, error) {
+	ctx = botContext(ctx)
 	var in BotInput
 	if json.Unmarshal([]byte(call.Arguments), &in) != nil || call.Source != p.ID {
 		return BotResult{}, ErrDenied
@@ -903,7 +912,7 @@ func (s *Service) botReadCall(ctx context.Context, p Principal, call Call, refre
 	if e != nil {
 		// Removed capabilities can only expose their own existing result, under the
 		// current permission for their recorded operation. They cannot execute again.
-		if in.Operation == "" || !p.AllowsOperation(in.Operation, in.RoomID) {
+		if p.Role != "" || in.Operation == "" || !p.AllowsOperation(in.Operation, in.RoomID) {
 			return BotResult{}, ErrDenied
 		}
 		c = BotCapability{ID: in.CapabilityID, Operation: in.Operation, Access: "read", ResultKind: "facts"}

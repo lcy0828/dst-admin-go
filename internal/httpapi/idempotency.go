@@ -75,6 +75,13 @@ func (s *IdempotencyStore) Middleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		// Never replay a challenge, previous binding or private player data.
+		// Writes check current binding IDs, application state and single-use
+		// challenge evidence. The private adapter supplies the correlation key.
+		if c.FullPath() == "/api/v2/rooms/:roomId/bot/player-self" {
+			c.Next()
+			return
+		}
 		// Bot actions persist their request identity and reauthorize every replay.
 		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/v2/rooms/:roomId/bot/actions/:capabilityId" {
 			c.Next()
@@ -108,7 +115,7 @@ func (s *IdempotencyStore) Middleware() gin.HandlerFunc {
 			Failure(c, http.StatusBadRequest, "REQUEST_READ_FAILED", "无法读取请求内容", nil)
 			return
 		}
-		scope := fmt.Sprintf("%d\x00%s\x00%s\x00%s", admin.ID, c.Request.Method, c.Request.URL.EscapedPath(), key)
+		scope := fmt.Sprintf("%s\x00%s\x00%s\x00%s", idempotencyActor(c, admin), c.Request.Method, c.Request.URL.EscapedPath(), key)
 		entry, owner, available := s.reserve(scope, fingerprint)
 		if !available {
 			Failure(c, http.StatusServiceUnavailable, idempotencyCapacityErrorCode, "幂等请求缓存暂时已满，请稍后重试", nil)

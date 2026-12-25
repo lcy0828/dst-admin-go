@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -122,41 +123,11 @@ func (s *Service) UpdatePolicy(roomID string, input PolicyInput) (Overview, erro
 	if err := normalizePolicyInput(&input); err != nil {
 		return Overview{}, err
 	}
-	previous, err := s.store.Policy(roomID)
-	if err != nil {
-		return Overview{}, err
+	view, err := s.store.updatePolicy(roomID, input, s.now().UTC())
+	if err == nil {
+		s.stateChanged(view.State)
 	}
-	policy, err := s.store.SavePolicy(roomID, input)
-	if err != nil {
-		return Overview{}, err
-	}
-	state, err := s.store.State(roomID)
-	if err != nil {
-		return Overview{}, err
-	}
-	now := s.now().UTC()
-	if policy.AutoCheck {
-		if !previous.AutoCheck || state.NextCheckAt == nil || previous.CheckIntervalMinutes != policy.CheckIntervalMinutes {
-			state.NextCheckAt = &now
-		}
-		if policy.AutoPrepare && policy.ApplyWhenEmpty && pendingApplyStatus(state.Status) && state.PreparedAt != nil {
-			state.NextActionAt = &now
-		}
-	} else {
-		state.NextCheckAt, state.NextActionAt = nil, nil
-		if state.Status == StatusWaitingForPlayers || state.Status == StatusScheduled {
-			state.Status = StatusPrepared
-		}
-	}
-	if !policy.AutoPrepare || !policy.ApplyWhenEmpty {
-		state.NextActionAt = nil
-	}
-	state, err = s.saveState(state)
-	if err != nil {
-		return Overview{}, err
-	}
-	s.signal()
-	return Overview{Policy: policy, State: state}, nil
+	return view, err
 }
 
 func (s *Service) SubmitCheck(roomID string) (jobs.Job, error) {
@@ -179,9 +150,9 @@ func (s *Service) SubmitApplyNow(roomID string) (jobs.Job, error) {
 }
 
 func (s *Service) submit(roomID string, action DueAction) (jobs.Job, error) {
-	return s.submitChecked(roomID, action, ApplyRequest{})
+	return s.submitChecked(roomID, action, ApplyRequest{}, false)
 }
-func (s *Service) submitChecked(roomID string, action DueAction, request ApplyRequest) (jobs.Job, error) {
+func (s *Service) submitChecked(roomID string, action DueAction, request ApplyRequest, scheduled bool) (jobs.Job, error) {
 	if _, err := s.rooms.Room(roomID); err != nil {
 		return jobs.Job{}, err
 	}
@@ -232,6 +203,13 @@ func (s *Service) submitChecked(roomID string, action DueAction, request ApplyRe
 			default:
 				state, runErr = s.check(ctx, roomID, job.ID, action == DueCheck)
 			}
+			if scheduled {
+				attempt := AutomationAttempt{FinishedAt: s.now().UTC(), Action: action, Result: automaticResult(state, runErr)}
+				if historyErr := s.store.recordAttempt(state, attempt); historyErr != nil {
+					// A completed restart is never retried because its summary could not be stored.
+					log.Printf("[ModUpdate] job=%s could not save automatic attempt: %v", job.ID, historyErr)
+				}
+			}
 			if runErr != nil {
 				if errors.Is(ctx.Err(), context.Canceled) {
 					return runErr
@@ -265,6 +243,7 @@ func (s *Service) check(ctx context.Context, roomID, jobID string, automatic boo
 	if err != nil {
 		return State{}, err
 	}
+	state.policyRevision = policy.Revision
 	now := s.now().UTC()
 	state.Status, state.ErrorCode, state.ErrorMessage = StatusChecking, "", ""
 	state.NextActionAt = nil
@@ -283,21 +262,17 @@ func (s *Service) check(ctx context.Context, roomID, jobID string, automatic boo
 	if err := s.validatePendingScope(ctx, state); err != nil {
 		return s.fail(state, "MOD_UPDATE_RECOVERY_REQUIRED", err, nil)
 	}
-	if state.PreparedAt != nil && policy.AutoCheck && policy.AutoPrepare && policy.ApplyWhenEmpty {
+	if state.PreparedAt != nil && policy.canApply() {
 		state.NextActionAt = timePointer(s.now())
 	}
 	if state, err = s.saveState(state); err != nil {
 		return state, err
 	}
 	// Manual/notify-only checks never download content or restart worlds.
-	policy, err = s.store.Policy(roomID)
-	if err != nil {
-		return state, err
-	}
-	if !automatic || !policy.AutoCheck || !policy.AutoPrepare {
+	if !automatic || !policy.canDownload() || state.policyRevision != policy.Revision {
 		return state, nil
 	}
-	if len(pendingDownloadIDs(state, checked.ModIDs)) == 0 && state.PreparedAt == nil {
+	if len(pendingDownloadIDs(state, checked.ModIDs)) == 0 && (state.PreparedAt == nil || !policy.canApply()) {
 		return state, nil
 	}
 	ctx, release, affected, err := s.lockAffectedRooms(ctx, roomID)
@@ -307,6 +282,15 @@ func (s *Service) check(ctx context.Context, roomID, jobID string, automatic boo
 	defer release()
 	// Unattended downloads and restarts must both wait for the shared rooms.
 	presence, presenceErr := s.refreshAffectedPresence(ctx, affected)
+	// Acquiring shared rooms and checking presence can both block while
+	// an operator switches to manual or notification-only mode.
+	latest, err := s.store.Policy(roomID)
+	if err != nil {
+		return state, err
+	}
+	if latest.Revision != policy.Revision {
+		return s.store.State(roomID)
+	}
 	state.OnlinePlayers, state.StaleOnlinePlayers, state.PresenceFresh = presence.Online, presence.StaleOnline, presence.Fresh
 	if presenceErr != nil || !presence.Fresh || presence.Online > 0 {
 		state.EmptySince, state.NextActionAt = nil, nil
@@ -319,19 +303,23 @@ func (s *Service) check(ctx context.Context, roomID, jobID string, automatic boo
 		}
 		state.Status = StatusWaitingForPlayers
 		if policy.GameAnnouncement && state.AnnouncementPlanHash == "" && s.announcer != nil {
-			if s.announcer.AnnounceModUpdate(ctx, roomID, "检测到模组更新，将在所有受影响房间无人时更新并重启。", jobID) == nil {
+			message := "检测到模组更新，将在所有受影响房间无人时下载。下载后需管理员手动重启才会生效。"
+			if policy.canApply() {
+				message = "检测到模组更新，将在所有受影响房间无人时更新并重启。"
+			}
+			if s.announcer.AnnounceModUpdate(ctx, roomID, message, jobID) == nil {
 				state.AnnouncementPlanHash = "waiting"
 			}
 		}
 		return s.saveState(state)
 	}
 	if ids := pendingDownloadIDs(state, checked.ModIDs); len(ids) > 0 {
-		state, err = s.downloadUpdates(ctx, state, ids)
+		state, err = s.downloadUpdates(ctx, state, ids, &policy)
 		if err != nil {
 			return state, err
 		}
 	}
-	if state.PreparedAt == nil || !policy.ApplyWhenEmpty {
+	if state.PreparedAt == nil || !policy.canApply() || state.policyRevision != policy.Revision {
 		return state, nil
 	}
 	return s.applyWhenEmpty(ctx, roomID, jobID)
@@ -359,7 +347,8 @@ func (s *Service) recordCheck(state State, ids []string) State {
 	return state
 }
 
-func (s *Service) downloadUpdates(ctx context.Context, state State, ids []string) (State, error) {
+func (s *Service) downloadUpdates(ctx context.Context, state State, ids []string, automatic *Policy) (State, error) {
+	before := state
 	state.Status, state.NextActionAt, state.EmptySince = StatusPreparing, nil, nil
 	var err error
 	if state, err = s.saveState(state); err != nil {
@@ -373,6 +362,17 @@ func (s *Service) downloadUpdates(ctx context.Context, state State, ids []string
 	downloadCtx, err = s.trackDownloads(downloadCtx, &state, ids)
 	if err != nil {
 		return s.fail(state, "MOD_UPDATE_PLAN_CHANGED", err, nil)
+	}
+	if automatic != nil {
+		// Scope resolution may wait on a remote machine. No files have
+		// been touched yet, so a superseded plan can be discarded safely.
+		current, err := s.store.Policy(state.RoomID)
+		if err != nil {
+			return s.fail(before, "MOD_UPDATE_PLAN_CHANGED", err, nil)
+		}
+		if !current.canDownload() || current.Revision != automatic.Revision {
+			return s.saveState(before)
+		}
 	}
 	downloadCtx, cancel := context.WithTimeoutCause(downloadCtx, mods.WorkshopDownloadLimit, mods.ErrSteamCMDTimeout)
 	defer cancel()
@@ -402,10 +402,15 @@ func (s *Service) downloadUpdates(ctx context.Context, state State, ids []string
 }
 
 func (s *Service) applyNow(ctx context.Context, roomID, jobID string) (State, error) {
+	policy, err := s.store.Policy(roomID)
+	if err != nil {
+		return State{}, err
+	}
 	state, err := s.store.State(roomID)
 	if err != nil {
 		return State{}, err
 	}
+	state.policyRevision = policy.Revision
 	ctx, release, affected, err := s.lockAffectedRooms(ctx, roomID)
 	if err != nil {
 		return s.fail(state, "MAINTENANCE_SCOPE_FAILED", err, nil)
@@ -434,7 +439,7 @@ func (s *Service) applyNow(ctx context.Context, roomID, jobID string) (State, er
 		return state, err
 	}
 	if ids := pendingDownloadIDs(state, checked.ModIDs); len(ids) > 0 {
-		state, err = s.downloadUpdates(ctx, state, ids)
+		state, err = s.downloadUpdates(ctx, state, ids, nil)
 		if err != nil {
 			return state, err
 		}
@@ -455,7 +460,8 @@ func (s *Service) applyWhenEmpty(ctx context.Context, roomID, jobID string) (Sta
 	if err != nil {
 		return State{}, err
 	}
-	if !policy.AutoCheck || !policy.AutoPrepare || !policy.ApplyWhenEmpty || policy.RestartWithPlayers || state.PreparedAt == nil {
+	state.policyRevision = policy.Revision
+	if !policy.canApply() || state.PreparedAt == nil {
 		return state, ErrInvalidInput
 	}
 	if state.PreparedPlanHash != "" {
@@ -474,6 +480,13 @@ func (s *Service) applyWhenEmpty(ctx context.Context, roomID, jobID string) (Sta
 	}
 	operationprogress.Report(ctx, operationprogress.Update{Percent: 65, Message: "正在主动确认所有世界的在线玩家"})
 	presence, presenceErr := s.refreshAffectedPresence(ctx, affected)
+	latest, err := s.store.Policy(roomID)
+	if err != nil {
+		return state, err
+	}
+	if latest.Revision != policy.Revision {
+		return s.store.State(roomID)
+	}
 	if presenceErr != nil {
 		state.EmptySince = nil
 		return s.fail(state, "PLAYER_PRESENCE_CHECK_FAILED", presenceErr, timePointer(now.Add(time.Minute)))
@@ -535,22 +548,30 @@ func (s *Service) applyWhenEmpty(ctx context.Context, roomID, jobID string) (Sta
 		return s.saveState(state)
 	}
 	ctx = maintenance.WithCheck(ctx, func(ctx context.Context) error {
+		// A remote count can block while automatic restarts are disabled.
+		// Read the local policy last, immediately before allowing the stop.
+		if err := s.requireEmpty(ctx, affected); err != nil {
+			return err
+		}
 		latest, err := s.store.Policy(roomID)
 		if err != nil {
 			return err
 		}
-		if !latest.AutoCheck || !latest.AutoPrepare || !latest.ApplyWhenEmpty {
-			return errors.New("自动模组维护已暂停")
+		if !latest.canApply() || latest.Revision != policy.Revision {
+			return errors.New("模组更新设置已变化，已停止本次自动维护")
 		}
-		return s.requireEmpty(ctx, affected)
+		return nil
 	})
 	if err := maintenance.Check(ctx); err != nil {
 		return s.fail(state, "MAINTENANCE_RECHECK_FAILED", err, timePointer(s.now().Add(time.Minute)))
 	}
 	if ids := pendingDownloadIDs(state, checked.ModIDs); len(ids) > 0 {
-		state, err = s.downloadUpdates(ctx, state, ids)
+		state, err = s.downloadUpdates(ctx, state, ids, &policy)
 		if err != nil {
 			return state, err
+		}
+		if state.policyRevision != policy.Revision {
+			return state, nil
 		}
 		state.NextActionAt = timePointer(s.now())
 		return s.saveState(state)
@@ -639,7 +660,7 @@ func (s *Service) Run(ctx context.Context) {
 		due, next, err := s.store.Schedule(s.now().UTC())
 		if err == nil && len(due) > 0 {
 			for _, item := range due {
-				_, _ = s.submit(item.RoomID, item.Action)
+				_, _ = s.submitChecked(item.RoomID, item.Action, ApplyRequest{}, true)
 			}
 			if !waitForWake(ctx, s.wake, time.Second) {
 				return
@@ -677,15 +698,19 @@ func (s *Service) fail(state State, code string, cause error, nextAction *time.T
 }
 
 func (s *Service) saveState(state State) (State, error) {
-	value, err := s.store.SaveState(state)
+	value, err := s.store.saveProgress(state)
 	if err == nil {
-		if s.observer != nil {
-			s.observer(value)
-		}
-		s.jobs.Notify()
-		s.signal()
+		s.stateChanged(value)
 	}
 	return value, err
+}
+
+func (s *Service) stateChanged(state State) {
+	if s.observer != nil {
+		s.observer(state)
+	}
+	s.jobs.Notify()
+	s.signal()
 }
 
 func (s *Service) signal() {
